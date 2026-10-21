@@ -8,8 +8,8 @@
     .dependencies = .{
         // The CRC every PNG chunk ends with.
         .fluxion_hash = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-hash#b2f1f740ae567b5ce15713147a9eab484bc80bd9",
-            .hash = "fluxion_hash-0.2.1-Zu5200OjBgBp1KeI0Y12ZpzROuPEomiLELMvnQIOgKtG",
+            .url = "git+https://github.com/kisstp2006/fluxion-hash#980c80803bb1b50bf1f75f7a1706f1e34ca9910c",
+            .hash = "fluxion_hash-0.2.2-Zu520zyjBgAldrjqOpftn0zm6jIZIpwcjfxuuZCBF31i",
         },
     },
     .paths = .{
