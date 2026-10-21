@@ -128,7 +128,7 @@ const natural = [_]u8{
     29, 22, 15, 23, 30, 37, 44, 51,
     58, 59, 52, 45, 38, 31, 39, 46,
     53, 60, 61, 54, 47, 55, 62, 63,
-} ++ [_]u8{63} ** 16;
+} ++ @as([16]u8, @splat(63));
 
 const Component = struct {
     id: u8,
@@ -507,7 +507,7 @@ const Decoder = struct {
         const samples = try self.gpa.alloc(u8, stride * @as(usize, c.blocks_down) * 8);
         // A component no scan reached is grey, as its coefficients are all
         // nought.
-        const table = c.quant orelse [_]u16{1} ** 64;
+        const table = c.quant orelse @as([64]u16, @splat(1));
         var down: u32 = 0;
         while (down < c.used_down) : (down += 1) {
             var across: u32 = 0;
@@ -963,7 +963,7 @@ fn inkToLight(ink: u8, black: u8, inverted: bool) u8 {
 /// one that makes sense.
 fn exifOrientation(tiff: []const u8) ?u8 {
     if (tiff.len < 8) return null;
-    const endian: std.builtin.Endian = if (std.mem.eql(u8, tiff[0..2], "II")) .little else if (std.mem.eql(u8, tiff[0..2], "MM")) .big else return null;
+    const endian: std.lang.Endian = if (std.mem.eql(u8, tiff[0..2], "II")) .little else if (std.mem.eql(u8, tiff[0..2], "MM")) .big else return null;
     const first = std.mem.readInt(u32, tiff[4..8], endian);
     if (first > tiff.len or tiff.len - first < 2) return null;
     const entries = std.mem.readInt(u16, tiff[first..][0..2], endian);
@@ -1090,7 +1090,7 @@ test "what is not a JPEG, or not one this reads, is said by name" {
     // Arithmetic coding, and twelve bits a sample.
     var changed = try testing.allocator.dupe(u8, file);
     defer testing.allocator.free(changed);
-    const frame = std.mem.indexOf(u8, changed, &.{ 0xFF, 0xC0 }).?;
+    const frame = std.mem.find(u8, changed, &.{ 0xFF, 0xC0 }).?;
     changed[frame + 1] = 0xC9;
     try testing.expectError(error.UnsupportedCoding, decode(testing.allocator, changed));
     changed[frame + 1] = 0xC0;

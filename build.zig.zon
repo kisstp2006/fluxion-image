@@ -3,7 +3,7 @@
 .{
     .name = .fluxion_image,
     .version = "0.1.0",
-    .minimum_zig_version = "0.16.0",
+    .minimum_zig_version = "0.17.0",
     .fingerprint = 0x3a94a2657564227f,
     .dependencies = .{
         // The CRC every PNG chunk ends with.

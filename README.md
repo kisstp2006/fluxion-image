@@ -1,6 +1,6 @@
 # Fluxion Image
 
-Pixels, and the files they travel in. For Zig 0.16.
+Pixels, and the files they travel in. For Zig 0.17.
 
 | Module | What it is |
 | --- | --- |

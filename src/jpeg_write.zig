@@ -153,7 +153,7 @@ const chroma_table = [32]u8{
     18, 21, 26, 66, 99, 99, 99, 99,
     24, 26, 56, 99, 99, 99, 99, 99,
     47, 66, 99, 99, 99, 99, 99, 99,
-} ++ [_]u8{99} ** 32;
+} ++ @as([32]u8, @splat(99));
 
 /// A table scaled for `quality` as libjpeg scales it.
 fn scaledTable(base: [64]u8, quality: u8) [64]u8 {
@@ -528,7 +528,7 @@ test "three channels and a bottom row first are read as the image says" {
 test "a picture with no pixels, or too few, is refused" {
     const gpa = testing.allocator;
     try testing.expectError(error.EmptyImage, encodeAlloc(gpa, .{ .width = 0, .height = 4, .pixels = &.{}, .row_pitch = 0 }, .{}));
-    try testing.expectError(error.PixelsTooShort, encodeAlloc(gpa, .{ .width = 4, .height = 4, .pixels = &[_]u8{0} ** 20, .row_pitch = 16 }, .{}));
+    try testing.expectError(error.PixelsTooShort, encodeAlloc(gpa, .{ .width = 4, .height = 4, .pixels = &@as([20]u8, @splat(0)), .row_pitch = 16 }, .{}));
     try testing.expectError(error.TooLarge, encodeAlloc(gpa, .{ .width = 70000, .height = 1, .pixels = &.{}, .row_pitch = 280000 }, .{}));
 }
 

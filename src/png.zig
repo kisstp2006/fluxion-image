@@ -318,7 +318,7 @@ pub fn decodeWith(
     var alphas_len: usize = 0;
     var transparent: ?[3]u16 = null;
 
-    var compressed: std.ArrayListUnmanaged(u8) = .empty;
+    var compressed: std.ArrayList(u8) = .empty;
     defer compressed.deinit(gpa);
 
     while (try chunks.next()) |chunk| {
@@ -796,7 +796,7 @@ test "a padded row pitch is honoured" {
     const rows = try inflateRows(testing.allocator, bytes);
     defer testing.allocator.free(rows);
     // None of the padding made it in.
-    try testing.expectEqual(null, std.mem.indexOfScalar(u8, rows, 0xEE));
+    try testing.expectEqual(null, std.mem.findScalar(u8, rows, 0xEE));
 }
 
 test "a buffer that is too short is refused, not read past" {
@@ -868,7 +868,7 @@ const grey_sixteen_bit = [_]u8{
 /// Building a PNG by hand, for the cases no encoder would produce.
 const Builder = struct {
     gpa: std.mem.Allocator,
-    bytes: std.ArrayListUnmanaged(u8) = .empty,
+    bytes: std.ArrayList(u8) = .empty,
 
     fn init(gpa: std.mem.Allocator) !Builder {
         var self: Builder = .{ .gpa = gpa };
@@ -1136,7 +1136,7 @@ test "what it refuses, and what it calls each one" {
     const gpa = testing.allocator;
 
     try testing.expectError(error.NotAPng, decode(gpa, "short"));
-    try testing.expectError(error.NotAPng, decode(gpa, &[_]u8{0} ** 32));
+    try testing.expectError(error.NotAPng, decode(gpa, &@as([32]u8, @splat(0))));
 
     // A chunk that says it is longer than what is left.
     var truncated = try Builder.init(gpa);
