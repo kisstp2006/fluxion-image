@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <PackageId>Fluxion.Image</PackageId>
+    <Version>0.3.0</Version>
+    <Description>C# API for the Fluxion Image C core: PNGs and JPEGs read into RGBA and written from it.</Description>
+    <FluxionImageRuntimeDir Condition="'$(FluxionImageRuntimeDir)' == ''">$(MSBuildThisFileDirectory)../../zig-out/runtimes</FluxionImageRuntimeDir>
+    <FluxionImageNativeDir Condition="'$(FluxionImageNativeDir)' == '' and '$(RuntimeIdentifier)' != '' and Exists('$(FluxionImageRuntimeDir)/$(RuntimeIdentifier)/native')">$(FluxionImageRuntimeDir)/$(RuntimeIdentifier)/native</FluxionImageNativeDir>
+    <FluxionImageNativeDir Condition="'$(FluxionImageNativeDir)' == '' and '$(OS)' == 'Windows_NT'">$(MSBuildThisFileDirectory)../../zig-out/bin</FluxionImageNativeDir>
+    <FluxionImageNativeDir Condition="'$(FluxionImageNativeDir)' == ''">$(MSBuildThisFileDirectory)../../zig-out/lib</FluxionImageNativeDir>
+    <!-- A relative one is where the build was started from, as `zig build test-managed` passes it. -->
+    <_FluxionImageNativeDir>$(FluxionImageNativeDir)</_FluxionImageNativeDir>
+    <_FluxionImageNativeDir Condition="!$([System.IO.Path]::IsPathRooted('$(FluxionImageNativeDir)'))">$([System.IO.Path]::Combine('$(MSBuildStartupDirectory)', '$(FluxionImageNativeDir)'))</_FluxionImageNativeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Condition="'$(TargetPlatformIdentifier)' != 'android'" Include="$(_FluxionImageNativeDir)/*fluxion_image.so;$(_FluxionImageNativeDir)/*fluxion_image.dylib;$(_FluxionImageNativeDir)/*fluxion_image.dll"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Update="buildTransitive/Fluxion.Image.targets" Pack="true" PackagePath="buildTransitive/Fluxion.Image.targets" />
+    <None Include="$(FluxionImageRuntimeDir)/**/*" Pack="true" PackagePath="runtimes/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

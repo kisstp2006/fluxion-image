@@ -2,20 +2,18 @@
 
 .{
     .name = .fluxion_image,
-    .version = "0.2.1",
+    .version = "0.3.0",
     .minimum_zig_version = "0.17.0",
     .fingerprint = 0x3a94a2657564227f,
-    .dependencies = .{
-        // The CRC every PNG chunk ends with.
-        .fluxion_hash = .{
-            .url = "git+https://github.com/kisstp2006/fluxion-hash#980c80803bb1b50bf1f75f7a1706f1e34ca9910c",
-            .hash = "fluxion_hash-0.2.2-Zu520zyjBgAldrjqOpftn0zm6jIZIpwcjfxuuZCBF31i",
-        },
-    },
+    .dependencies = .{},
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "src",
+        "include",
+        "native",
+        "managed",
+        "tests",
         "examples",
         "README.md",
         "LICENSE",

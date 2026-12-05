@@ -15,13 +15,17 @@
 //! defer texture.deinit(gpa);
 //! ```
 //!
-//! **The two halves are not the same size, and should not be.** Writing one
-//! is the minimum the format needs: one `IHDR`, one `IDAT` holding a zlib
-//! stream of the rows, one `IEND`, a CRC on each, and every row prefixed with
-//! a zero to say it was not predicted from the one above. Reading one is
-//! reading what somebody else's exporter produced - a palette, four bits an
-//! index, a `tRNS` table, and a different filter on every row - and there is
-//! no choosing not to.
+//! **The work is the C core's** (`native/fluxion_image.c`, with
+//! `inflate.inc`, `deflate.inc` and `png_write.inc`); this file is the Zig
+//! API over it, and the allocator is only ever asked for the pixels and the
+//! scratch the core says it needs.
+//!
+//! **Writing** filters each row whichever of the five ways leaves it
+//! smallest - none for a row that is mostly runs, which DEFLATE finds better
+//! unfiltered - and deflates the rows into `IDAT` chunks of up to half a MiB.
+//! **Reading** is reading what somebody else's exporter produced - a palette,
+//! four bits an index, a `tRNS` table, a different filter on every row, the
+//! data in any number of chunks - and there is no choosing not to.
 //!
 //! **What comes out is always RGBA, eight bits a channel, top row first.**
 //! Whatever the file held. A caller that had to branch on whether a picture
@@ -38,16 +42,15 @@
 //! decoder. Almost nothing writes one on purpose, and `error.UnsupportedInterlace`
 //! is a better answer than a picture with holes in it.
 //!
-//! **The CRC is fluxion-hash's.** PNG's is CRC-32 with the IEEE polynomial,
-//! which is the one everything means by CRC-32, so there is no reason to
-//! carry a second table - and having it means a damaged file can be told from
-//! a picture with a stripe through it.
+//! **Every CRC is checked** unless `verify_checksums` is off, and the zlib
+//! stream's Adler-32 with them: a damaged file can be told from a picture
+//! with a stripe through it.
 
 const std = @import("std");
 const Io = std.Io;
 const testing = std.testing;
 
-const hashing = @import("fluxion_hash");
+const native = @import("native.zig");
 
 /// Which corner row zero of `pixels` is.
 pub const Origin = enum {
@@ -107,6 +110,8 @@ pub const Options = struct {
     /// Write four channels rather than three. Off for a frame, on for a
     /// texture. Ignored for `rgb8`, which has no alpha to keep.
     keep_alpha: bool = false,
+    /// 1, fastest, to 9, smallest; 0 for the default.
+    level: u4 = 0,
 };
 
 pub const Error = error{
@@ -118,62 +123,29 @@ pub const Error = error{
     EmptyImage,
 } || std.mem.Allocator.Error || Io.Writer.Error;
 
-/// Encode `image` as a PNG into `w`.
+/// Encode `image` as a PNG into `w`. The work is the C core's (see
+/// `native/png_write.inc`); `gpa` gives it its scratch.
 pub fn encode(gpa: std.mem.Allocator, w: *Io.Writer, image: Image, options: Options) Error!void {
-    if (image.width == 0 or image.height == 0) return error.EmptyImage;
-    if (image.row_pitch < image.rowBytes()) return error.PixelsTooShort;
-    if (image.pixels.len < image.row_pitch * (image.height - 1) + image.rowBytes()) return error.PixelsTooShort;
-
-    const in_channels = image.format.bytesPerPixel();
-    const out_channels: usize = if (image.format == .rgba8 and options.keep_alpha) 4 else 3;
-
-    // The rows, top first, each behind the filter byte PNG puts in front of
-    // it, and with the alpha dropped on the way when it is not wanted.
-    const row_bytes = 1 + @as(usize, image.width) * out_channels;
-    const raw = try gpa.alloc(u8, row_bytes * image.height);
-    defer gpa.free(raw);
-
-    for (0..image.height) |y| {
-        const destination = raw[y * row_bytes ..][0..row_bytes];
-        destination[0] = 0; // filter 0: this row is not predicted from another
-        const source = image.row(y);
-        if (in_channels == out_channels) {
-            @memcpy(destination[1..], source);
-        } else {
-            for (0..image.width) |x| {
-                @memcpy(destination[1 + x * out_channels ..][0..out_channels], source[x * in_channels ..][0..out_channels]);
-            }
-        }
-    }
-
-    // ... deflated, in the zlib wrapper PNG asks for. The sink is sized for
-    // the case where compression achieves nothing, which is the only bound
-    // that holds for arbitrary pixels.
-    const scratch = try gpa.alloc(u8, raw.len + 64 * 1024);
+    const source = native.sourceOf(image);
+    const o: native.PngOptions = .{ .keep_alpha = @intFromBool(options.keep_alpha), .level = options.level };
+    var scratch_size: u64 = 0;
+    try encodeStatus(native.fx_image_png_encode_scratch(&source, &o, &scratch_size));
+    const scratch = try gpa.alloc(u8, std.math.cast(usize, scratch_size) orelse return error.OutOfMemory);
     defer gpa.free(scratch);
-    var deflated: Io.Writer = .fixed(scratch);
+    var sink: native.IoWriter = .{ .w = w };
+    const writer = sink.writer();
+    try encodeStatus(native.fx_image_png_encode(&source, &o, scratch.ptr, &writer));
+}
 
-    const window = try gpa.alloc(u8, std.compress.flate.max_window_len);
-    defer gpa.free(window);
-
-    var compress: std.compress.flate.Compress = try .init(&deflated, window, .zlib, .default);
-    try compress.writer.writeAll(raw);
-    try compress.finish();
-
-    try w.writeAll(&signature);
-
-    var header: [13]u8 = undefined;
-    std.mem.writeInt(u32, header[0..4], image.width, .big);
-    std.mem.writeInt(u32, header[4..8], image.height, .big);
-    header[8] = 8; // bits per channel
-    header[9] = if (out_channels == 4) 6 else 2; // colour type: RGBA, or RGB
-    header[10] = 0; // the only compression method there is
-    header[11] = 0; // the only filter method there is
-    header[12] = 0; // not interlaced
-    try writeChunk(w, "IHDR", &header);
-
-    try writeChunk(w, "IDAT", deflated.buffered());
-    try writeChunk(w, "IEND", "");
+fn encodeStatus(status: native.Status) Error!void {
+    return switch (status) {
+        .ok => {},
+        .empty_image => error.EmptyImage,
+        .pixels_too_short => error.PixelsTooShort,
+        .too_large => error.OutOfMemory, // past 2 GiB of rows
+        .write_failed => error.WriteFailed,
+        else => unreachable, // an argument the wrapper always gets right
+    };
 }
 
 /// Encode into fresh memory. The caller frees it.
@@ -203,19 +175,6 @@ pub fn writeFile(
 
 /// The eight bytes every PNG starts with.
 pub const signature = [_]u8{ 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A };
-
-/// Length, type, data, and a CRC over the type and the data - which is every
-/// chunk in the format.
-fn writeChunk(w: *Io.Writer, comptime kind: *const [4]u8, data: []const u8) Io.Writer.Error!void {
-    try w.writeInt(u32, @intCast(data.len), .big);
-    try w.writeAll(kind);
-    try w.writeAll(data);
-
-    var crc: hashing.Crc32 = .init();
-    crc.update(kind);
-    crc.update(data);
-    try w.writeInt(u32, crc.final(), .big);
-}
 
 // -------------------------------------------------------------------------
 // Reading
@@ -304,92 +263,48 @@ pub fn decodeWith(
     bytes: []const u8,
     options: DecodeOptions,
 ) DecodeError!Decoded {
-    var chunks: Chunks = try Chunks.begin(bytes, options.verify_checksums);
-    const header = try readHeader(&chunks);
-
-    if (header.interlace != 0) return error.UnsupportedInterlace;
-    const pixels = @as(u64, header.width) * header.height;
-    if (pixels > options.max_pixels) return error.ImageTooLarge;
-    if (pixels * 4 > std.math.maxInt(usize)) return error.ImageTooLarge;
-
-    var palette: [256][3]u8 = undefined;
-    var palette_len: usize = 0;
-    var alphas: [256]u8 = @splat(255);
-    var alphas_len: usize = 0;
-    var transparent: ?[3]u16 = null;
-
-    var compressed: std.ArrayList(u8) = .empty;
-    defer compressed.deinit(gpa);
-
-    while (try chunks.next()) |chunk| {
-        if (std.mem.eql(u8, chunk.kind, "IEND")) break;
-        if (std.mem.eql(u8, chunk.kind, "IDAT")) {
-            try compressed.appendSlice(gpa, chunk.data);
-        } else if (std.mem.eql(u8, chunk.kind, "PLTE")) {
-            if (chunk.data.len % 3 != 0 or chunk.data.len > 256 * 3) return error.CorruptImageData;
-            palette_len = chunk.data.len / 3;
-            for (0..palette_len) |i| palette[i] = chunk.data[i * 3 ..][0..3].*;
-        } else if (std.mem.eql(u8, chunk.kind, "tRNS")) {
-            switch (header.colour) {
-                .palette => {
-                    if (chunk.data.len > 256) return error.CorruptImageData;
-                    alphas_len = chunk.data.len;
-                    @memcpy(alphas[0..alphas_len], chunk.data);
-                },
-                // One colour, at the file's own bit depth, that stands for
-                // nothing being there.
-                .grey => {
-                    if (chunk.data.len < 2) return error.CorruptImageData;
-                    const v = std.mem.readInt(u16, chunk.data[0..2], .big);
-                    transparent = .{ v, v, v };
-                },
-                .rgb => {
-                    if (chunk.data.len < 6) return error.CorruptImageData;
-                    transparent = .{
-                        std.mem.readInt(u16, chunk.data[0..2], .big),
-                        std.mem.readInt(u16, chunk.data[2..4], .big),
-                        std.mem.readInt(u16, chunk.data[4..6], .big),
-                    };
-                },
-                // The two that already carry an alpha channel may not also
-                // name a transparent colour, and a file that does is wrong
-                // rather than ambiguous.
-                .grey_alpha, .rgba => return error.CorruptImageData,
-            }
-        }
-        // Everything else - gamma, text, physical dimensions, the colour
-        // space - is ancillary, and a decoder that only wants the pixels
-        // walks past it.
-    }
-
-    if (compressed.items.len == 0) return error.MissingImageData;
-    if (header.colour == .palette and palette_len == 0) return error.MissingPalette;
-
-    const stride = rowBytes(header);
-    const wanted = (stride + 1) * @as(usize, header.height);
-
-    const raw = inflate(gpa, compressed.items, wanted) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return error.CorruptImageData,
+    // The C core reads it: first what it will take, then into memory from
+    // here. See `native/fluxion_image.c`.
+    const o: native.DecodeOptions = .{
+        .max_pixels = options.max_pixels,
+        .verify_checksums = @intFromBool(options.verify_checksums),
     };
-    defer gpa.free(raw);
-    if (raw.len != wanted) return error.CorruptImageData;
+    var plan: native.Plan = .{};
+    try checkStatus(native.fx_image_png_plan(bytes.ptr, bytes.len, &o, &plan));
+    const pixels = try gpa.alloc(u8, @intCast(plan.pixels_size));
+    errdefer gpa.free(pixels);
+    const scratch = try gpa.alignedAlloc(u8, .of(u64), @intCast(plan.scratch_size));
+    defer gpa.free(scratch);
+    try checkStatus(native.fx_image_decode(bytes.ptr, bytes.len, &plan, pixels.ptr, scratch.ptr));
+    return .{ .width = plan.width, .height = plan.height, .pixels = pixels };
+}
 
-    try unfilter(header, raw, stride);
-
-    const out = try gpa.alloc(u8, @intCast(pixels * 4));
-    errdefer gpa.free(out);
-    try expand(header, palette[0..palette_len], alphas[0..alphas_len], transparent, raw, stride, out);
-
-    return .{ .width = header.width, .height = header.height, .pixels = out };
+/// The C core's answer as one of this module's errors.
+fn checkStatus(status: native.Status) DecodeError!void {
+    return switch (status) {
+        .ok => {},
+        .not_a_png => error.NotAPng,
+        .truncated => error.Truncated,
+        .bad_checksum => error.BadChecksum,
+        .bad_header => error.BadHeader,
+        .unsupported_colour => error.UnsupportedColour,
+        .unsupported_interlace => error.UnsupportedInterlace,
+        .bad_filter => error.BadFilter,
+        .missing_palette => error.MissingPalette,
+        .missing_image_data => error.MissingImageData,
+        .image_too_large => error.ImageTooLarge,
+        else => error.CorruptImageData,
+    };
 }
 
 /// How big a PNG says it is, without decoding it. Reads the first chunk and
 /// stops.
 pub fn size(bytes: []const u8) DecodeError!struct { width: u32, height: u32 } {
-    var chunks: Chunks = try Chunks.begin(bytes, false);
-    const header = try readHeader(&chunks);
-    return .{ .width = header.width, .height = header.height };
+    if (bytes.len < signature.len or !std.mem.eql(u8, bytes[0..signature.len], &signature)) return error.NotAPng;
+    var width: u32 = 0;
+    var height: u32 = 0;
+    try checkStatus(native.fx_image_size(bytes.ptr, bytes.len, &width, &height));
+    return .{ .width = width, .height = height };
 }
 
 /// Read a PNG from a file.
@@ -408,289 +323,8 @@ pub fn readFile(
 }
 
 // -------------------------------------------------------------------------
-// The parts of reading one
-// -------------------------------------------------------------------------
-
-const Colour = enum(u8) {
-    grey = 0,
-    rgb = 2,
-    palette = 3,
-    grey_alpha = 4,
-    rgba = 6,
-
-    /// Samples per pixel in the file, which is not four until this is done
-    /// with it.
-    fn channels(self: Colour) u32 {
-        return switch (self) {
-            .grey, .palette => 1,
-            .grey_alpha => 2,
-            .rgb => 3,
-            .rgba => 4,
-        };
-    }
-
-    /// Which bit depths the format lets this colour type have. Not every
-    /// combination exists: there is no sixteen-bit palette, and no
-    /// four-bit truecolour.
-    fn allows(self: Colour, depth: u8) bool {
-        return switch (self) {
-            .grey => depth == 1 or depth == 2 or depth == 4 or depth == 8 or depth == 16,
-            .palette => depth == 1 or depth == 2 or depth == 4 or depth == 8,
-            .rgb, .grey_alpha, .rgba => depth == 8 or depth == 16,
-        };
-    }
-};
-
-const Header = struct {
-    width: u32,
-    height: u32,
-    depth: u8,
-    colour: Colour,
-    interlace: u8,
-};
-
-const Chunk = struct {
-    kind: []const u8,
-    data: []const u8,
-};
-
-/// A cursor over the chunks, which is all a PNG is after its signature.
-const Chunks = struct {
-    bytes: []const u8,
-    at: usize,
-    verify: bool,
-
-    fn begin(bytes: []const u8, verify: bool) DecodeError!Chunks {
-        if (bytes.len < signature.len) return error.NotAPng;
-        if (!std.mem.eql(u8, bytes[0..signature.len], &signature)) return error.NotAPng;
-        return .{ .bytes = bytes, .at = signature.len, .verify = verify };
-    }
-
-    fn next(self: *Chunks) DecodeError!?Chunk {
-        if (self.at >= self.bytes.len) return null;
-        // Four of length, four of type, and four of CRC, whatever is between.
-        if (self.bytes.len - self.at < 12) return error.Truncated;
-        const length = std.mem.readInt(u32, self.bytes[self.at..][0..4], .big);
-        if (length > self.bytes.len - self.at - 12) return error.Truncated;
-
-        const kind = self.bytes[self.at + 4 ..][0..4];
-        const data = self.bytes[self.at + 8 ..][0..length];
-
-        if (self.verify) {
-            var crc: hashing.Crc32 = .init();
-            crc.update(kind);
-            crc.update(data);
-            const stated = std.mem.readInt(u32, self.bytes[self.at + 8 + length ..][0..4], .big);
-            if (crc.final() != stated) return error.BadChecksum;
-        }
-
-        self.at += 12 + length;
-        return .{ .kind = kind, .data = data };
-    }
-};
-
-/// The first chunk, which the format requires to be `IHDR`.
-fn readHeader(chunks: *Chunks) DecodeError!Header {
-    const first = (try chunks.next()) orelse return error.Truncated;
-    if (!std.mem.eql(u8, first.kind, "IHDR") or first.data.len < 13) return error.BadHeader;
-
-    const width = std.mem.readInt(u32, first.data[0..4], .big);
-    const height = std.mem.readInt(u32, first.data[4..8], .big);
-    const depth = first.data[8];
-    const colour = std.enums.fromInt(Colour, first.data[9]) orelse return error.UnsupportedColour;
-    // Byte ten is the compression method and byte eleven the filter method,
-    // and the format has exactly one of each.
-    if (first.data[10] != 0 or first.data[11] != 0) return error.BadHeader;
-
-    if (width == 0 or height == 0) return error.BadHeader;
-    if (!colour.allows(depth)) return error.BadHeader;
-
-    return .{
-        .width = width,
-        .height = height,
-        .depth = depth,
-        .colour = colour,
-        .interlace = first.data[12],
-    };
-}
-
-/// Bytes in one row of samples, before the filter byte in front of it.
-fn rowBytes(header: Header) usize {
-    const bits = @as(usize, header.width) * header.colour.channels() * header.depth;
-    return (bits + 7) / 8;
-}
-
-/// How far back a filter looks: one whole pixel, or one byte where a pixel
-/// is narrower than that.
-fn bytesPerPixel(header: Header) usize {
-    const bits = @as(usize, header.colour.channels()) * header.depth;
-    return @max(1, bits / 8);
-}
-
-fn inflate(gpa: std.mem.Allocator, compressed: []const u8, wanted: usize) ![]u8 {
-    var reader: Io.Reader = .fixed(compressed);
-    var window: [std.compress.flate.max_window_len]u8 = undefined;
-    var stream: std.compress.flate.Decompress = .init(&reader, .zlib, &window);
-    // Bounded: the header already said how many bytes this has to be, so a
-    // stream that keeps producing them is a stream to stop reading.
-    return stream.reader.allocRemaining(gpa, .limited(wanted + 1));
-}
-
-/// Undo the per-row prediction, in place.
-///
-/// Each row carries the number of the filter it was written with, and each
-/// filter is defined against the byte one pixel to the left, the byte above,
-/// and the byte above and to the left. The first row has nothing above it,
-/// which is the same as a row of zeroes.
-fn unfilter(header: Header, raw: []u8, stride: usize) DecodeError!void {
-    const bpp = bytesPerPixel(header);
-    var previous: []const u8 = &.{};
-
-    for (0..header.height) |y| {
-        const start = y * (stride + 1);
-        const filter = raw[start];
-        const row = raw[start + 1 ..][0..stride];
-
-        switch (filter) {
-            0 => {},
-            1 => for (bpp..stride) |i| {
-                row[i] +%= row[i - bpp];
-            },
-            2 => if (previous.len != 0) {
-                for (0..stride) |i| row[i] +%= previous[i];
-            },
-            3 => for (0..stride) |i| {
-                const left: u16 = if (i >= bpp) row[i - bpp] else 0;
-                const up: u16 = if (previous.len != 0) previous[i] else 0;
-                row[i] +%= @intCast((left + up) / 2);
-            },
-            4 => for (0..stride) |i| {
-                const left: u8 = if (i >= bpp) row[i - bpp] else 0;
-                const up: u8 = if (previous.len != 0) previous[i] else 0;
-                const corner: u8 = if (i >= bpp and previous.len != 0) previous[i - bpp] else 0;
-                row[i] +%= paeth(left, up, corner);
-            },
-            else => return error.BadFilter,
-        }
-        previous = row;
-    }
-}
-
-/// The predictor from the specification: whichever of the three neighbours
-/// is nearest to their linear combination.
-fn paeth(left: u8, up: u8, corner: u8) u8 {
-    const estimate = @as(i32, left) + @as(i32, up) - @as(i32, corner);
-    const to_left = @abs(estimate - @as(i32, left));
-    const to_up = @abs(estimate - @as(i32, up));
-    const to_corner = @abs(estimate - @as(i32, corner));
-    if (to_left <= to_up and to_left <= to_corner) return left;
-    if (to_up <= to_corner) return up;
-    return corner;
-}
-
-/// One sample as the file stored it, at whatever width that was.
-fn rawSample(row: []const u8, index: usize, depth: u8) u16 {
-    return switch (depth) {
-        1 => (row[index >> 3] >> @intCast(7 - (index & 7))) & 1,
-        2 => (row[index >> 2] >> @intCast(6 - 2 * (index & 3))) & 3,
-        4 => (row[index >> 1] >> @intCast(if (index & 1 == 0) @as(u3, 4) else 0)) & 15,
-        8 => row[index],
-        16 => std.mem.readInt(u16, row[index * 2 ..][0..2], .big),
-        else => unreachable,
-    };
-}
-
-/// That sample as one byte, spread over the whole range rather than left at
-/// the bottom of it: a one-bit white is 255 and not 1.
-fn toByte(sample: u16, depth: u8) u8 {
-    return switch (depth) {
-        1 => if (sample != 0) 255 else 0,
-        2 => @intCast(sample * 85),
-        4 => @intCast(sample * 17),
-        8 => @intCast(sample),
-        // The low byte of a sixteen-bit sample is below what eight bits can
-        // hold, and dropping it is what every renderer does with one.
-        16 => @intCast(sample >> 8),
-        else => unreachable,
-    };
-}
-
-/// Whatever the file held, as RGBA.
-fn expand(
-    header: Header,
-    palette: []const [3]u8,
-    alphas: []const u8,
-    transparent: ?[3]u16,
-    raw: []const u8,
-    stride: usize,
-    out: []u8,
-) DecodeError!void {
-    const channels = header.colour.channels();
-    const depth = header.depth;
-
-    for (0..header.height) |y| {
-        const row = raw[y * (stride + 1) + 1 ..][0..stride];
-        const line = out[y * header.width * 4 ..][0 .. header.width * 4];
-
-        for (0..header.width) |x| {
-            const base = x * channels;
-            var rgba: [4]u8 = .{ 0, 0, 0, 255 };
-
-            switch (header.colour) {
-                .grey, .grey_alpha => {
-                    const grey = rawSample(row, base, depth);
-                    const v = toByte(grey, depth);
-                    rgba = .{ v, v, v, 255 };
-                    if (header.colour == .grey_alpha) {
-                        rgba[3] = toByte(rawSample(row, base + 1, depth), depth);
-                    } else if (transparent) |t| {
-                        if (grey == t[0]) rgba[3] = 0;
-                    }
-                },
-                .rgb, .rgba => {
-                    const r = rawSample(row, base, depth);
-                    const g = rawSample(row, base + 1, depth);
-                    const b = rawSample(row, base + 2, depth);
-                    rgba = .{ toByte(r, depth), toByte(g, depth), toByte(b, depth), 255 };
-                    if (header.colour == .rgba) {
-                        rgba[3] = toByte(rawSample(row, base + 3, depth), depth);
-                    } else if (transparent) |t| {
-                        if (r == t[0] and g == t[1] and b == t[2]) rgba[3] = 0;
-                    }
-                },
-                .palette => {
-                    const index = rawSample(row, base, depth);
-                    if (index >= palette.len) return error.CorruptImageData;
-                    const entry = palette[index];
-                    rgba = .{
-                        entry[0],
-                        entry[1],
-                        entry[2],
-                        if (index < alphas.len) alphas[index] else 255,
-                    };
-                },
-            }
-
-            line[x * 4 ..][0..4].* = rgba;
-        }
-    }
-}
-
-// -------------------------------------------------------------------------
 // Tests
 // -------------------------------------------------------------------------
-
-test "a chunk carries its own length and checksum" {
-    var buffer: [64]u8 = undefined;
-    var writer: Io.Writer = .fixed(&buffer);
-    try writeChunk(&writer, "IEND", "");
-
-    // Four bytes of length, four of type, no data, four of CRC - and the CRC
-    // of an empty IEND is the one every PNG in the world ends with.
-    try testing.expectEqualSlices(u8, &.{
-        0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xAE, 0x42, 0x60, 0x82,
-    }, writer.buffered());
-}
 
 /// Two by two, RGBA, with a distinct colour in each corner, top row first.
 const corners = [_]u8{
@@ -887,7 +521,7 @@ const Builder = struct {
         try self.bytes.appendSlice(self.gpa, kind);
         try self.bytes.appendSlice(self.gpa, payload);
 
-        var crc: hashing.Crc32 = .init();
+        var crc: std.hash.Crc32 = .init();
         crc.update(kind);
         crc.update(payload);
         var check: [4]u8 = undefined;

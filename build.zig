@@ -2,15 +2,11 @@
 
 const std = @import("std");
 
+const c_flags = [_][]const u8{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off" };
+
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-
-    // fluxion-hash: the CRC-32 at the end of every PNG chunk.
-    const hash = b.dependency("fluxion_hash", .{
-        .target = target,
-        .optimize = optimize,
-    });
 
     // The importable module. Consumers do:
     //   const image = @import("fluxion_image");
@@ -18,10 +14,13 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/root.zig"),
         .target = target,
         .optimize = optimize,
-        .imports = &.{
-            .{ .name = "fluxion_hash", .module = hash.module("fluxion_hash") },
-        },
+        // The C needs nothing from the C library but its headers' types;
+        // the SIMD headers want stdlib.h, where there is one.
+        .link_libc = target.result.os.tag != .freestanding,
     });
+    // The C core: everything the Zig API reads and writes with.
+    mod.addIncludePath(b.path("include"));
+    mod.addCSourceFile(.{ .file = b.path("native/fluxion_image.c"), .flags = &c_flags });
 
     // zig build test
     const tests = b.addTest(.{
@@ -50,6 +49,53 @@ pub fn build(b: *std.Build) void {
     const example_step = b.step("example", "Build and run the demo program");
     example_step.dependOn(&run_example.step);
 
+    // zig build bench [-- --out image.json --check-manifest m.json]: reading
+    // and writing timed, on pictures made from a fixed seed and the test
+    // pictures. Always optimised: a debug build's timings say nothing.
+    const bench_mod = b.createModule(.{
+        .root_source_file = b.path("bench/bench.zig"),
+        .target = target,
+        .optimize = if (optimize == .debug) .fast else optimize,
+        .imports = &.{.{ .name = "fluxion_image", .module = mod }},
+    });
+    const bench = b.addExecutable(.{ .name = "fluxion-image-bench", .root_module = bench_mod });
+    const run_bench = b.addRunArtifact(bench);
+    run_bench.addArg("--testdata");
+    run_bench.addDirectoryArg(b.path("src/testdata"));
+    run_bench.addPassthruArgs();
+    b.step("bench", "Time reading and writing PNGs and JPEGs").dependOn(&run_bench.step);
+
+    // zig build native: the C core alone, as a shared library (what C# and
+    // any other language loads) and a static one, with its header. C only;
+    // Zig is the compiler driver here and nothing of it is linked in.
+    const static = b.addLibrary(.{ .name = "fluxion_image_static", .linkage = .static, .root_module = cModule(b, target, optimize, false) });
+    const shared = b.addLibrary(.{ .name = "fluxion_image", .linkage = .dynamic, .root_module = cModule(b, target, optimize, true) });
+    shared.installHeader(b.path("include/fluxion_image.h"), "fluxion_image.h");
+    const install_shared = b.addInstallArtifact(shared, .{});
+    const install_static = b.addInstallArtifact(static, .{});
+    const native_step = b.step("native", "Build the C core as a shared and a static library");
+    native_step.dependOn(&install_shared.step);
+    native_step.dependOn(&install_static.step);
+
+    // zig build test-native: the C API from C, against the static library.
+    const c_test_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
+    c_test_mod.addIncludePath(b.path("include"));
+    c_test_mod.addCSourceFile(.{ .file = b.path("tests/native_c.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    c_test_mod.linkLibrary(static);
+    const c_tests = b.addExecutable(.{ .name = "fluxion-image-c-tests", .root_module = c_test_mod });
+    const native_tests = b.step("test-native", "Run the C API tests");
+    native_tests.dependOn(&b.addRunArtifact(c_tests).step);
+
+    // zig build test-managed: the shared library, and the C# binding's tests
+    // run against it (.NET 10).
+    const dotnet = b.option([]const u8, "dotnet", "Path to the .NET SDK executable") orelse "dotnet";
+    const managed = b.addSystemCommand(&.{ dotnet, "run", "--project" });
+    managed.addFileArg(b.path("managed/Fluxion.Image.Tests/Fluxion.Image.Tests.csproj"));
+    managed.addArgs(&.{ "--configuration", "Release" });
+    managed.addDirectoryArg2(.{ .relative = .{ .base = if (target.result.os.tag == .windows) .install_bin else .install_lib } }, .{ .prefix = "--property:FluxionImageNativeDir=" });
+    managed.step.dependOn(&install_shared.step);
+    b.step("test-managed", "Build the shared library and run the C# tests against it").dependOn(&managed.step);
+
     // zig build docs -> zig-out/docs
     const docs_lib = b.addLibrary(.{
         .name = "fluxion-image",
@@ -62,4 +108,15 @@ pub fn build(b: *std.Build) void {
     });
     const docs_step = b.step("docs", "Generate API documentation into zig-out/docs");
     docs_step.dependOn(&install_docs.step);
+}
+
+/// The C core on its own: for a shared library, its API exported.
+fn cModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, shared: bool) *std.Build.Module {
+    const m = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = target.result.os.tag != .freestanding, .pic = true });
+    m.addIncludePath(b.path("include"));
+    m.addCSourceFile(.{
+        .file = b.path("native/fluxion_image.c"),
+        .flags = if (shared) &(c_flags ++ [_][]const u8{ "-DFX_IMAGE_SHARED", "-DFX_IMAGE_BUILD" }) else &c_flags,
+    });
+    return m;
 }
