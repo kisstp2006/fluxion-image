@@ -54,21 +54,21 @@ fn void expect_like_libjpeg(char[] file, char[] reference)
 
 fn void jpegs_read_as_libjpeg_reads_them() @test
 {
-	expect_like_libjpeg($embed("../../../src/testdata/baseline_444.jpg"), $embed("../../../src/testdata/baseline_444.png"));
-	expect_like_libjpeg($embed("../../../src/testdata/baseline_422.jpg"), $embed("../../../src/testdata/baseline_422.png"));
-	expect_like_libjpeg($embed("../../../src/testdata/baseline_420.jpg"), $embed("../../../src/testdata/baseline_420.png"));
-	expect_like_libjpeg($embed("../../../src/testdata/progressive_420.jpg"), $embed("../../../src/testdata/progressive_420.png"));
-	expect_like_libjpeg($embed("../../../src/testdata/progressive_444.jpg"), $embed("../../../src/testdata/progressive_444.png"));
-	expect_like_libjpeg($embed("../../../src/testdata/restart_420.jpg"), $embed("../../../src/testdata/restart_420.png"));
-	expect_like_libjpeg($embed("../../../src/testdata/progressive_restart.jpg"), $embed("../../../src/testdata/progressive_restart.png"));
-	expect_like_libjpeg($embed("../../../src/testdata/grey.jpg"), $embed("../../../src/testdata/grey.png"));
-	expect_like_libjpeg($embed("../../../src/testdata/grey_progressive.jpg"), $embed("../../../src/testdata/grey_progressive.png"));
-	expect_like_libjpeg($embed("../../../src/testdata/cmyk.jpg"), $embed("../../../src/testdata/cmyk.png"));
-	expect_like_libjpeg($embed("../../../src/testdata/orientation_6.jpg"), $embed("../../../src/testdata/orientation_6.png"));
-	expect_like_libjpeg($embed("../../../src/testdata/orientation_3.jpg"), $embed("../../../src/testdata/orientation_3.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/baseline_444.jpg"), $embed("../../../Data/UnitTests/Image/baseline_444.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/baseline_422.jpg"), $embed("../../../Data/UnitTests/Image/baseline_422.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/baseline_420.jpg"), $embed("../../../Data/UnitTests/Image/baseline_420.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/progressive_420.jpg"), $embed("../../../Data/UnitTests/Image/progressive_420.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/progressive_444.jpg"), $embed("../../../Data/UnitTests/Image/progressive_444.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/restart_420.jpg"), $embed("../../../Data/UnitTests/Image/restart_420.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/progressive_restart.jpg"), $embed("../../../Data/UnitTests/Image/progressive_restart.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/grey.jpg"), $embed("../../../Data/UnitTests/Image/grey.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/grey_progressive.jpg"), $embed("../../../Data/UnitTests/Image/grey_progressive.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/cmyk.jpg"), $embed("../../../Data/UnitTests/Image/cmyk.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/orientation_6.jpg"), $embed("../../../Data/UnitTests/Image/orientation_6.png"));
+	expect_like_libjpeg($embed("../../../Data/UnitTests/Image/orientation_3.jpg"), $embed("../../../Data/UnitTests/Image/orientation_3.png"));
 
 	// Stored 23 across and 37 down; shown 37 across.
-	image::Plan p = image::jpeg_plan($embed("../../../src/testdata/orientation_6.jpg"))!!;
+	image::Plan p = image::jpeg_plan($embed("../../../Data/UnitTests/Image/orientation_6.jpg"))!!;
 	assert(p.width == 37 && p.height == 23);
 }
 

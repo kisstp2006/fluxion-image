@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 //! Reading and writing PNGs and JPEGs, timed, on pictures made here and the
-//! ones in `src/testdata`.
+//! ones in `Data/UnitTests/Image`.
 //!
 //!   zig build bench                                  timings, printed
 //!   zig build bench -- --out image.json              and written as fluxion-bench-v1
@@ -60,7 +60,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
 
-    var testdata_dir: []const u8 = "src/testdata";
+    var testdata_dir: []const u8 = "Data/UnitTests/Image";
     var out_path: ?[]const u8 = null;
     var write_manifest: ?[]const u8 = null;
     var check_manifest: ?[]const u8 = null;

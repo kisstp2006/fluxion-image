@@ -178,6 +178,8 @@ modules:
 | `Code/Foundation/Image/C3/` | The C3 module, `fluxion::foundation::image`. |
 | `Code/Foundation/Image/Managed/` | The C# binding, `Fluxion.Image`. |
 | `UnitTests/FoundationTest/Image/` | The C, C3 and C# tests. |
+| `Tools/` | The build's helper scripts and generators, and the benchmark (`Tools/Bench/`, `zig build bench`). |
+| `Data/` | The examples (`Data/Samples/`) and the tests' fixed inputs (`Data/UnitTests/Image/`). |
 
 The Zig API in `src/` is a layer over the same core.
 
@@ -306,7 +308,7 @@ chunk that overruns the file, an interlaced picture, a filter number the
 format does not have, an index past the end of a palette, and a header
 claiming ten gigapixels.
 
-The JPEG tests are twelve small pictures in `src/testdata`, written by
+The JPEG tests are twelve small pictures in `Data/UnitTests/Image`, written by
 Pillow's libjpeg-turbo, each beside a PNG of what libjpeg-turbo reads back
 from it: baseline and progressive, the colour kept whole, halved across and
 halved both ways, restart markers in both orders, grey, CMYK, and two photos
@@ -334,7 +336,7 @@ wrote out of bounds.
 writers into a buffer and into a writer that refuses - `zig build
 test-managed` runs the C# binding's tests against the shared library, and
 `zig build test-c3` the C3 module's against the static one, the JPEGs in
-`src/testdata` among them.
+`Data/UnitTests/Image` among them.
 
 ## Build
 

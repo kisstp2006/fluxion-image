@@ -37,7 +37,13 @@ pub fn build(b: *std.Build) void {
     useFoundation(b, mod);
     mod.addCSourceFile(.{ .file = b.path(module_dir ++ "/Implementation/fluxion_image.c"), .flags = core_flags });
 
-    // zig build test
+    // zig build test. The tests embed their pictures by file name.
+    for ([_][]const u8{ "baseline_420", "baseline_422", "baseline_444", "cmyk", "grey", "grey_progressive", "orientation_3", "orientation_6", "progressive_420", "progressive_444", "progressive_restart", "restart_420" }) |name| {
+        for ([_][]const u8{ ".jpg", ".png" }) |kind| {
+            const file = b.fmt("{s}{s}", .{ name, kind });
+            mod.addAnonymousImport(file, .{ .root_source_file = b.path(b.fmt("Data/UnitTests/Image/{s}", .{file})) });
+        }
+    }
     const tests = b.addTest(.{
         .name = "fluxion-image-tests",
         .root_module = mod,
@@ -48,7 +54,7 @@ pub fn build(b: *std.Build) void {
 
     // zig build example
     const example_mod = b.createModule(.{
-        .root_source_file = b.path("examples/demo.zig"),
+        .root_source_file = b.path("Data/Samples/demo.zig"),
         .target = target,
         .optimize = optimize,
         .imports = &.{.{ .name = "fluxion_image", .module = mod }},
@@ -79,7 +85,7 @@ pub fn build(b: *std.Build) void {
     useFoundation(b, bench_lib);
     bench_lib.addCSourceFile(.{ .file = b.path(module_dir ++ "/Implementation/fluxion_image.c"), .flags = &c_flags });
     const bench_mod = b.createModule(.{
-        .root_source_file = b.path("bench/bench.zig"),
+        .root_source_file = b.path("Tools/Bench/bench.zig"),
         .target = target,
         .optimize = bench_optimize,
         .imports = &.{.{ .name = "fluxion_image", .module = bench_lib }},
@@ -87,7 +93,7 @@ pub fn build(b: *std.Build) void {
     const bench = b.addExecutable(.{ .name = "fluxion-image-bench", .root_module = bench_mod });
     const run_bench = b.addRunArtifact(bench);
     run_bench.addArg("--testdata");
-    run_bench.addDirectoryArg(b.path("src/testdata"));
+    run_bench.addDirectoryArg(b.path("Data/UnitTests/Image"));
     run_bench.addPassthruArgs();
     b.step("bench", "Time reading and writing PNGs and JPEGs").dependOn(&run_bench.step);
 

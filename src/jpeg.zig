@@ -144,8 +144,8 @@ pub fn readFile(gpa: Allocator, io: Io, path: []const u8, options: DecodeOptions
 /// Every test picture, and what libjpeg read from it: they differ by little
 /// more than the rounding of two inverse DCTs.
 fn expectLikeLibjpeg(comptime name: []const u8) !void {
-    const file = @embedFile("testdata/" ++ name ++ ".jpg");
-    const reference = @embedFile("testdata/" ++ name ++ ".png");
+    const file = @embedFile(name ++ ".jpg");
+    const reference = @embedFile(name ++ ".png");
     var got = try decode(testing.allocator, file);
     defer got.deinit(testing.allocator);
     var want = try png.decode(testing.allocator, reference);
@@ -195,7 +195,7 @@ test "grey files, and CMYK stored inverted as Adobe's programs write it" {
 test "a photo stored on its side comes out as Exif says it was taken" {
     try expectLikeLibjpeg("orientation_6");
     try expectLikeLibjpeg("orientation_3");
-    var turned = try decode(testing.allocator, @embedFile("testdata/orientation_6.jpg"));
+    var turned = try decode(testing.allocator, @embedFile("orientation_6.jpg"));
     defer turned.deinit(testing.allocator);
     // Stored 23 across and 37 down; shown 37 across.
     try testing.expectEqual(@as(u32, 37), turned.width);
@@ -203,7 +203,7 @@ test "a photo stored on its side comes out as Exif says it was taken" {
 }
 
 test "what is not a JPEG, or not one this reads, is said by name" {
-    const file = @embedFile("testdata/baseline_420.jpg");
+    const file = @embedFile("baseline_420.jpg");
     try testing.expectError(error.NotAJpeg, decode(testing.allocator, "GIF89a"));
     try testing.expectError(error.NotAJpeg, decode(testing.allocator, &png.signature));
 

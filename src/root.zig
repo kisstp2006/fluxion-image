@@ -291,13 +291,13 @@ pub fn readFile(gpa: std.mem.Allocator, io: std.Io, path: []const u8, options: D
 
 test "either kind of file is read by what it starts with" {
     const gpa = std.testing.allocator;
-    var photo = try decode(gpa, @embedFile("testdata/baseline_420.jpg"));
+    var photo = try decode(gpa, @embedFile("baseline_420.jpg"));
     defer photo.deinit(gpa);
     try std.testing.expectEqual(@as(u32, 37), photo.width);
-    var drawing = try decode(gpa, @embedFile("testdata/baseline_420.png"));
+    var drawing = try decode(gpa, @embedFile("baseline_420.png"));
     defer drawing.deinit(gpa);
     try std.testing.expectEqual(@as(u32, 37), drawing.width);
-    try std.testing.expectEqual(Kind.jpeg, kindOf(@embedFile("testdata/grey.jpg")).?);
+    try std.testing.expectEqual(Kind.jpeg, kindOf(@embedFile("grey.jpg")).?);
     try std.testing.expectError(error.UnknownFormat, decode(gpa, "BM6\x00"));
 }
 
@@ -337,9 +337,9 @@ test "a scratch kept from one picture to the next gives the same pixels" {
     var scratch: Scratch = .{};
     defer scratch.deinit(gpa);
     const files = [_][]const u8{
-        @embedFile("testdata/baseline_420.jpg"), @embedFile("testdata/progressive_444.jpg"),
-        @embedFile("testdata/baseline_420.png"), @embedFile("testdata/cmyk.png"),
-        @embedFile("testdata/grey.jpg"),
+        @embedFile("baseline_420.jpg"), @embedFile("progressive_444.jpg"),
+        @embedFile("baseline_420.png"), @embedFile("cmyk.png"),
+        @embedFile("grey.jpg"),
     };
     for (files) |bytes| {
         var want = try decode(gpa, bytes);
