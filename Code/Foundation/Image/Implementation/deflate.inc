@@ -90,7 +90,7 @@ static void fx_deflate_init(fx_deflate *encoder, uint8_t *stage, int level) {
     }
 }
 
-static FX_INLINE unsigned fx_deflate_dist_symbol(const fx_deflate *encoder, unsigned distance) {
+static FX_ALWAYS_INLINE unsigned fx_deflate_dist_symbol(const fx_deflate *encoder, unsigned distance) {
     unsigned distance_less_one = distance - 1;
     return distance_less_one < 256 ? encoder->distance_symbols[distance_less_one]
                                    : encoder->distance_symbols[256 + (distance_less_one >> 7)];
@@ -98,7 +98,7 @@ static FX_INLINE unsigned fx_deflate_dist_symbol(const fx_deflate *encoder, unsi
 
 /* ---- bits, least significant first */
 
-static FX_INLINE void fx_deflate_put(fx_deflate *encoder, uint32_t value, unsigned bit_length) {
+static FX_ALWAYS_INLINE void fx_deflate_put(fx_deflate *encoder, uint32_t value, unsigned bit_length) {
     encoder->bit_buffer |= (uint64_t)value << encoder->bit_count;
     encoder->bit_count += bit_length;
     if (encoder->bit_count >= 32) {
@@ -216,7 +216,7 @@ static void fx_huffman_codes(const uint8_t *lengths, unsigned symbol_count, uint
 
 /* ---- a block */
 
-static FX_INLINE uint8_t fx_fixed_lit_length(unsigned symbol) {
+static FX_ALWAYS_INLINE uint8_t fx_fixed_lit_length(unsigned symbol) {
     return (uint8_t)(symbol < 144 ? 8 : symbol < 256 ? 9 : symbol < 280 ? 7 : 8);
 }
 
@@ -412,12 +412,12 @@ static void fx_deflate_block(fx_deflate *encoder, const uint8_t *raw, size_t raw
 
 /* ---- matching */
 
-static FX_INLINE uint32_t fx_deflate_hash(const uint8_t *bytes) {
+static FX_ALWAYS_INLINE uint32_t fx_deflate_hash(const uint8_t *bytes) {
     return (fx_load32(bytes) * 0x9E3779B1u) >> (32 - FX_DEFLATE_HASH_BITS);
 }
 
 /* How many bytes from first and second agree, up to `limit`. */
-static FX_INLINE unsigned fx_match_length(const uint8_t *first, const uint8_t *second, unsigned limit) {
+static FX_ALWAYS_INLINE unsigned fx_match_length(const uint8_t *first, const uint8_t *second, unsigned limit) {
     unsigned length = 0;
     while (length + 8 <= limit) {
         uint64_t difference = fx_load64(first + length) ^ fx_load64(second + length);
@@ -436,7 +436,7 @@ static FX_INLINE unsigned fx_match_length(const uint8_t *first, const uint8_t *s
 
 /* The longest match for `position`, from the chain starting at `candidate`;
  * length 0 if none of at least four. */
-static FX_INLINE unsigned fx_deflate_find(const fx_deflate *encoder, const uint8_t *source, size_t source_length,
+static FX_ALWAYS_INLINE unsigned fx_deflate_find(const fx_deflate *encoder, const uint8_t *source, size_t source_length,
                                           size_t position, int32_t candidate, unsigned previous_length,
                                           unsigned *distance) {
     unsigned best_length = previous_length < 3 ? 3 : previous_length;
@@ -463,7 +463,7 @@ static FX_INLINE unsigned fx_deflate_find(const fx_deflate *encoder, const uint8
     return found_length;
 }
 
-static FX_INLINE void fx_deflate_insert(fx_deflate *encoder, const uint8_t *source, size_t position) {
+static FX_ALWAYS_INLINE void fx_deflate_insert(fx_deflate *encoder, const uint8_t *source, size_t position) {
     uint32_t hash = fx_deflate_hash(source + position);
     encoder->chain_previous[position & (FX_DEFLATE_WINDOW - 1)] = encoder->chain_head[hash];
     encoder->chain_head[hash] = (int32_t)position;

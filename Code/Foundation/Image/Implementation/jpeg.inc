@@ -162,7 +162,7 @@ typedef struct fx_jbits {
     size_t marker_position;
 } fx_jbits;
 
-static FX_INLINE uint64_t fx_load64be(const uint8_t *bytes) {
+static FX_ALWAYS_INLINE uint64_t fx_load64be(const uint8_t *bytes) {
 #if defined(__GNUC__) || defined(__clang__)
     if (fx_little_endian()) return __builtin_bswap64(fx_load64(bytes));
 #endif
@@ -197,7 +197,7 @@ static void fx_jbits_fill_slow(fx_jbits *reader) {
 
 /* At least 57 bits held. A word at a time where the next eight bytes hold no
  * 0xFF, which is nearly always. */
-static FX_INLINE void fx_jbits_fill(fx_jbits *reader) {
+static FX_ALWAYS_INLINE void fx_jbits_fill(fx_jbits *reader) {
     if (reader->held_count > 56) return;
     if (FX_LIKELY(!reader->stopped && reader->length - reader->position >= 8)) {
         uint64_t word = fx_load64be(reader->bytes + reader->position);
@@ -213,11 +213,11 @@ static FX_INLINE void fx_jbits_fill(fx_jbits *reader) {
     fx_jbits_fill_slow(reader);
 }
 
-static FX_INLINE uint32_t fx_jbits_peek(const fx_jbits *reader, unsigned bit_count) {
+static FX_ALWAYS_INLINE uint32_t fx_jbits_peek(const fx_jbits *reader, unsigned bit_count) {
     return (uint32_t)((reader->held >> (reader->held_count - bit_count)) & ((1ull << bit_count) - 1));
 }
 
-static FX_INLINE uint32_t fx_jbits_take(fx_jbits *reader, unsigned bit_count) {
+static FX_ALWAYS_INLINE uint32_t fx_jbits_take(fx_jbits *reader, unsigned bit_count) {
     if (bit_count == 0) return 0;
     if (reader->held_count < bit_count) fx_jbits_fill(reader);
     uint32_t value = fx_jbits_peek(reader, bit_count);
@@ -227,7 +227,7 @@ static FX_INLINE uint32_t fx_jbits_take(fx_jbits *reader, unsigned bit_count) {
 
 /* bit_count bits as the signed number they stand for: those below half the
  * range are negative. */
-static FX_INLINE int32_t fx_jbits_signed(fx_jbits *reader, unsigned bit_count) {
+static FX_ALWAYS_INLINE int32_t fx_jbits_signed(fx_jbits *reader, unsigned bit_count) {
     if (bit_count == 0) return 0;
     int32_t value = (int32_t)fx_jbits_take(reader, bit_count);
     int32_t half = (int32_t)1 << (bit_count - 1);
@@ -269,7 +269,7 @@ static size_t fx_jbits_next_marker(const fx_jbits *reader) {
 }
 
 /* One symbol, or -1 for a code the table does not have. */
-static FX_INLINE int fx_huffman_decode(const fx_huffman *table, fx_jbits *reader) {
+static FX_ALWAYS_INLINE int fx_huffman_decode(const fx_huffman *table, fx_jbits *reader) {
     fx_jbits_fill(reader);
     unsigned fast_entry = table->fast[fx_jbits_peek(reader, 9)];
     if (FX_LIKELY(fast_entry != 0)) {
@@ -298,7 +298,7 @@ typedef struct fx_jcoded {
     uint32_t end_of_band_run; /* blocks still to come with nothing more in the band */
 } fx_jcoded;
 
-static FX_INLINE int16_t fx_clamp_coefficient(int64_t value) {
+static FX_ALWAYS_INLINE int16_t fx_clamp_coefficient(int64_t value) {
     return (int16_t)(value < -32768 ? -32768 : value > 32767 ? 32767 : value);
 }
 
@@ -311,7 +311,7 @@ static fx_image_status fx_jpeg_first_dc(fx_jcoded *coder, int16_t *coefficients,
     return FX_IMAGE_OK;
 }
 
-static FX_INLINE fx_image_status fx_jpeg_first_ac(fx_jcoded *coder, int16_t *coefficients, const fx_huffman *table) {
+static FX_ALWAYS_INLINE fx_image_status fx_jpeg_first_ac(fx_jcoded *coder, int16_t *coefficients, const fx_huffman *table) {
     if (coder->end_of_band_run > 0) {
         coder->end_of_band_run--;
         return FX_IMAGE_OK;
@@ -382,7 +382,7 @@ static FX_INLINE fx_image_status fx_jpeg_first_ac(fx_jcoded *coder, int16_t *coe
 
 /* One correction bit: a one adds this pass's bit to the coefficient's size,
  * away from nought, unless it is there already. */
-static FX_INLINE void fx_jpeg_correct(fx_jcoded *coder, int16_t *coefficient, int bit_value) {
+static FX_ALWAYS_INLINE void fx_jpeg_correct(fx_jcoded *coder, int16_t *coefficient, int bit_value) {
     if (fx_jbits_take(&coder->reader, 1) == 0) return;
     if ((*coefficient & bit_value) != 0) return;
     *coefficient = (int16_t)(*coefficient + (*coefficient >= 0 ? bit_value : -bit_value));
@@ -434,7 +434,7 @@ static fx_image_status fx_jpeg_refine_ac(fx_jcoded *coder, int16_t *coefficients
     return FX_IMAGE_OK;
 }
 
-static FX_INLINE fx_image_status fx_jpeg_block(fx_jcoded *coder, int16_t *coefficients, int32_t *dc_prediction,
+static FX_ALWAYS_INLINE fx_image_status fx_jpeg_block(fx_jcoded *coder, int16_t *coefficients, int32_t *dc_prediction,
                                                const fx_huffman *dc_table, const fx_huffman *ac_table) {
     if (coder->band_start == 0) {
         if (coder->previous_bit == 0) {
@@ -492,10 +492,10 @@ typedef struct fx_jpeg {
     unsigned orientation;
 } fx_jpeg;
 
-static FX_INLINE uint32_t fx_div_ceil(uint32_t numerator, uint32_t denominator) {
+static FX_ALWAYS_INLINE uint32_t fx_div_ceil(uint32_t numerator, uint32_t denominator) {
     return (uint32_t)(((uint64_t)numerator + denominator - 1) / denominator);
 }
-static FX_INLINE uint64_t fx_align16(uint64_t size) { return (size + 15) & ~(uint64_t)15; }
+static FX_ALWAYS_INLINE uint64_t fx_align16(uint64_t size) { return (size + 15) & ~(uint64_t)15; }
 
 static fx_image_status fx_jpeg_frame(fx_jpeg *decoder, const uint8_t *body, size_t body_length, int progressive) {
     if (decoder->framed) return FX_IMAGE_BAD_HEADER;
@@ -612,7 +612,7 @@ static fx_image_status fx_jpeg_quant_tables(fx_jpeg *decoder, const uint8_t *bod
 /* Every restart_interval MCUs the coder starts afresh after a restart
  * marker: the bits left over are padding, and the DC values are sent against
  * nought again. */
-static FX_INLINE void fx_jpeg_restart_if_due(const fx_jpeg *decoder, fx_jcoded *coder, fx_jpeg_component **in_scan,
+static FX_ALWAYS_INLINE void fx_jpeg_restart_if_due(const fx_jpeg *decoder, fx_jcoded *coder, fx_jpeg_component **in_scan,
                                              unsigned component_count, uint32_t *mcus_left) {
     if (decoder->restart_interval == 0) return;
     if (*mcus_left == 0) {
@@ -746,12 +746,12 @@ static fx_image_status fx_jpeg_scan(fx_jpeg *decoder, const uint8_t *body, size_
     return FX_IMAGE_OK;
 }
 
-static FX_INLINE uint32_t fx_exif_u32(const uint8_t *bytes, int little_endian) {
+static FX_ALWAYS_INLINE uint32_t fx_exif_u32(const uint8_t *bytes, int little_endian) {
     return little_endian ? (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 |
                                (uint32_t)bytes[3] << 24
                          : fx_be32(bytes);
 }
-static FX_INLINE unsigned fx_exif_u16(const uint8_t *bytes, int little_endian) {
+static FX_ALWAYS_INLINE unsigned fx_exif_u16(const uint8_t *bytes, int little_endian) {
     return little_endian ? (unsigned)(bytes[0] | bytes[1] << 8) : fx_be16(bytes);
 }
 
@@ -929,7 +929,7 @@ static const uint32_t fx_idct_cosine_bits[8][8] = {
 
 /* cos[frequency][position] = (frequency ? 1 : 1/sqrt 2) / 2 * cos((2 position + 1) frequency pi / 16), as
  * floats. */
-static FX_INLINE float fx_idct_cos(unsigned frequency, unsigned position) {
+static FX_ALWAYS_INLINE float fx_idct_cos(unsigned frequency, unsigned position) {
     float cosine;
     FX_MEMCPY(&cosine, &fx_idct_cosine_bits[frequency][position], 4);
     return cosine;
@@ -940,13 +940,13 @@ static FX_INLINE float fx_idct_cos(unsigned frequency, unsigned position) {
  * fields (low and high, or lanes) are also read by jpeg_write.inc. */
 #if defined(__AVX__) && !defined(FX_IMAGE_NO_SIMD)
 typedef __m256 fx_f8;
-static FX_INLINE fx_f8 fx_f8_zero(void) { return _mm256_setzero_ps(); }
-static FX_INLINE fx_f8 fx_f8_splat(float value) { return _mm256_set1_ps(value); }
-static FX_INLINE fx_f8 fx_f8_load(const float *source) { return _mm256_loadu_ps(source); }
-static FX_INLINE fx_f8 fx_f8_add(fx_f8 left, fx_f8 right) { return _mm256_add_ps(left, right); }
-static FX_INLINE fx_f8 fx_f8_mul(fx_f8 left, fx_f8 right) { return _mm256_mul_ps(left, right); }
+static FX_ALWAYS_INLINE fx_f8 fx_f8_zero(void) { return _mm256_setzero_ps(); }
+static FX_ALWAYS_INLINE fx_f8 fx_f8_splat(float value) { return _mm256_set1_ps(value); }
+static FX_ALWAYS_INLINE fx_f8 fx_f8_load(const float *source) { return _mm256_loadu_ps(source); }
+static FX_ALWAYS_INLINE fx_f8 fx_f8_add(fx_f8 left, fx_f8 right) { return _mm256_add_ps(left, right); }
+static FX_ALWAYS_INLINE fx_f8 fx_f8_mul(fx_f8 left, fx_f8 right) { return _mm256_mul_ps(left, right); }
 /* Rounded half away from nought, kept to 0..255, as eight bytes. */
-static FX_INLINE void fx_f8_store_bytes(fx_f8 value, uint8_t *out) {
+static FX_ALWAYS_INLINE void fx_f8_store_bytes(fx_f8 value, uint8_t *out) {
     value = _mm256_min_ps(_mm256_max_ps(value, _mm256_setzero_ps()), _mm256_set1_ps(255.0f));
     __m256 truncated = _mm256_cvtepi32_ps(_mm256_cvttps_epi32(value));
     __m256 round_up = _mm256_cmp_ps(_mm256_sub_ps(value, truncated), _mm256_set1_ps(0.5f), _CMP_GE_OQ);
@@ -957,59 +957,59 @@ static FX_INLINE void fx_f8_store_bytes(fx_f8 value, uint8_t *out) {
 }
 #elif FX_SSE2
 typedef struct { __m128 low, high; } fx_f8;
-static FX_INLINE fx_f8 fx_f8_zero(void) { fx_f8 result = {_mm_setzero_ps(), _mm_setzero_ps()}; return result; }
-static FX_INLINE fx_f8 fx_f8_splat(float value) {
+static FX_ALWAYS_INLINE fx_f8 fx_f8_zero(void) { fx_f8 result = {_mm_setzero_ps(), _mm_setzero_ps()}; return result; }
+static FX_ALWAYS_INLINE fx_f8 fx_f8_splat(float value) {
     fx_f8 result = {_mm_set1_ps(value), _mm_set1_ps(value)};
     return result;
 }
-static FX_INLINE fx_f8 fx_f8_load(const float *source) {
+static FX_ALWAYS_INLINE fx_f8 fx_f8_load(const float *source) {
     fx_f8 result = {_mm_loadu_ps(source), _mm_loadu_ps(source + 4)};
     return result;
 }
-static FX_INLINE fx_f8 fx_f8_add(fx_f8 left, fx_f8 right) {
+static FX_ALWAYS_INLINE fx_f8 fx_f8_add(fx_f8 left, fx_f8 right) {
     fx_f8 result = {_mm_add_ps(left.low, right.low), _mm_add_ps(left.high, right.high)};
     return result;
 }
-static FX_INLINE fx_f8 fx_f8_mul(fx_f8 left, fx_f8 right) {
+static FX_ALWAYS_INLINE fx_f8 fx_f8_mul(fx_f8 left, fx_f8 right) {
     fx_f8 result = {_mm_mul_ps(left.low, right.low), _mm_mul_ps(left.high, right.high)};
     return result;
 }
-static FX_INLINE __m128i fx_f4_round(__m128 value) {
+static FX_ALWAYS_INLINE __m128i fx_f4_round(__m128 value) {
     value = _mm_min_ps(_mm_max_ps(value, _mm_setzero_ps()), _mm_set1_ps(255.0f));
     __m128i truncated = _mm_cvttps_epi32(value);
     __m128 round_up = _mm_cmpge_ps(_mm_sub_ps(value, _mm_cvtepi32_ps(truncated)), _mm_set1_ps(0.5f));
     return _mm_sub_epi32(truncated, _mm_castps_si128(round_up));
 }
-static FX_INLINE void fx_f8_store_bytes(fx_f8 value, uint8_t *out) {
+static FX_ALWAYS_INLINE void fx_f8_store_bytes(fx_f8 value, uint8_t *out) {
     __m128i words = _mm_packs_epi32(fx_f4_round(value.low), fx_f4_round(value.high));
     _mm_storel_epi64((__m128i *)out, _mm_packus_epi16(words, words));
 }
 #else
 typedef struct { float lanes[8]; } fx_f8;
-static FX_INLINE fx_f8 fx_f8_zero(void) {
+static FX_ALWAYS_INLINE fx_f8 fx_f8_zero(void) {
     fx_f8 result;
     for (int lane = 0; lane < 8; lane++) result.lanes[lane] = 0.0f;
     return result;
 }
-static FX_INLINE fx_f8 fx_f8_splat(float value) {
+static FX_ALWAYS_INLINE fx_f8 fx_f8_splat(float value) {
     fx_f8 result;
     for (int lane = 0; lane < 8; lane++) result.lanes[lane] = value;
     return result;
 }
-static FX_INLINE fx_f8 fx_f8_load(const float *source) {
+static FX_ALWAYS_INLINE fx_f8 fx_f8_load(const float *source) {
     fx_f8 result;
     for (int lane = 0; lane < 8; lane++) result.lanes[lane] = source[lane];
     return result;
 }
-static FX_INLINE fx_f8 fx_f8_add(fx_f8 left, fx_f8 right) {
+static FX_ALWAYS_INLINE fx_f8 fx_f8_add(fx_f8 left, fx_f8 right) {
     for (int lane = 0; lane < 8; lane++) left.lanes[lane] = left.lanes[lane] + right.lanes[lane];
     return left;
 }
-static FX_INLINE fx_f8 fx_f8_mul(fx_f8 left, fx_f8 right) {
+static FX_ALWAYS_INLINE fx_f8 fx_f8_mul(fx_f8 left, fx_f8 right) {
     for (int lane = 0; lane < 8; lane++) left.lanes[lane] = left.lanes[lane] * right.lanes[lane];
     return left;
 }
-static FX_INLINE void fx_f8_store_bytes(fx_f8 values, uint8_t *out) {
+static FX_ALWAYS_INLINE void fx_f8_store_bytes(fx_f8 values, uint8_t *out) {
     for (int lane = 0; lane < 8; lane++) {
         float value = values.lanes[lane] < 0.0f ? 0.0f : values.lanes[lane] > 255.0f ? 255.0f : values.lanes[lane];
         int truncated = (int)value;
@@ -1019,14 +1019,14 @@ static FX_INLINE void fx_f8_store_bytes(fx_f8 values, uint8_t *out) {
 #endif
 
 /* Rounded half away from nought and kept to 0..255, one float. */
-static FX_INLINE uint8_t fx_round_byte(float value) {
+static FX_ALWAYS_INLINE uint8_t fx_round_byte(float value) {
     value = value < 0.0f ? 0.0f : value > 255.0f ? 255.0f : value;
     int truncated = (int)value;
     return (uint8_t)(truncated + (value - (float)truncated >= 0.5f));
 }
 
 /* Whether any of a block's 63 AC coefficients is not nought. */
-static FX_INLINE int fx_block_has_ac(const int16_t *coefficients) {
+static FX_ALWAYS_INLINE int fx_block_has_ac(const int16_t *coefficients) {
 #if FX_SSE2
     __m128i any = _mm_and_si128(_mm_loadu_si128((const __m128i *)coefficients),
                                 _mm_setr_epi16(0, -1, -1, -1, -1, -1, -1, -1));
@@ -1040,7 +1040,7 @@ static FX_INLINE int fx_block_has_ac(const int16_t *coefficients) {
 #endif
 }
 
-static FX_INLINE unsigned fx_lowest_bit(unsigned bits) {
+static FX_ALWAYS_INLINE unsigned fx_lowest_bit(unsigned bits) {
 #if defined(__GNUC__) || defined(__clang__)
     return (unsigned)__builtin_ctz(bits);
 #else
@@ -1054,7 +1054,7 @@ static FX_INLINE unsigned fx_lowest_bit(unsigned bits) {
 }
 
 /* Which of a block's eight rows of coefficients hold anything, a bit each. */
-static FX_INLINE unsigned fx_rows_used(const int16_t *coefficients) {
+static FX_ALWAYS_INLINE unsigned fx_rows_used(const int16_t *coefficients) {
     unsigned used = 0;
 #if FX_SSE2
     const __m128i zero = _mm_setzero_si128();
@@ -1162,7 +1162,7 @@ static void fx_idct_block(const int16_t *coefficients, const float *quantisation
 
 /* ---------------------------------------------------------- back to pixels */
 
-static FX_INLINE size_t fx_clamp_index(int64_t index, uint32_t count) {
+static FX_ALWAYS_INLINE size_t fx_clamp_index(int64_t index, uint32_t count) {
     return index < 0 ? 0 : index > (int64_t)count - 1 ? (size_t)count - 1 : (size_t)index;
 }
 
@@ -1170,7 +1170,7 @@ static FX_INLINE size_t fx_clamp_index(int64_t index, uint32_t count) {
  * and sums[count] repeating the ends):
  * out[2i] = (3 sums[i] + sums[i-1] + even) >> shift,
  * out[2i+1] = (3 sums[i] + sums[i+1] + odd) >> shift. */
-static FX_INLINE void fx_double_across(const uint16_t *sums, uint32_t count, uint8_t *line, uint32_t out_width,
+static FX_ALWAYS_INLINE void fx_double_across(const uint16_t *sums, uint32_t count, uint8_t *line, uint32_t out_width,
                                        unsigned even, unsigned odd, unsigned shift) {
     uint32_t index = 0;
 #if FX_SSE2
@@ -1284,10 +1284,10 @@ static void fx_upsample_row(const fx_jpeg_component *component, unsigned max_hor
     }
 }
 
-static FX_INLINE uint8_t fx_clamp_byte(int32_t value) { return (uint8_t)(value < 0 ? 0 : value > 255 ? 255 : value); }
+static FX_ALWAYS_INLINE uint8_t fx_clamp_byte(int32_t value) { return (uint8_t)(value < 0 ? 0 : value > 255 ? 255 : value); }
 
 /* JFIF's YCbCr to RGB, in libjpeg's fixed point. */
-static FX_INLINE void fx_ycc_to_rgb(unsigned luma_sample, unsigned blue_sample, unsigned red_sample, uint8_t *out) {
+static FX_ALWAYS_INLINE void fx_ycc_to_rgb(unsigned luma_sample, unsigned blue_sample, unsigned red_sample, uint8_t *out) {
     const int32_t luma = (int32_t)luma_sample, blue = (int32_t)blue_sample - 128, red = (int32_t)red_sample - 128,
                   half = 1 << 15;
     out[0] = fx_clamp_byte(luma + ((91881 * red + half) >> 16));
@@ -1345,7 +1345,7 @@ static void fx_ycc_row(const uint8_t *luma_plane, const uint8_t *blue_plane, con
 
 /* How much light is left of one ink under black. Inverted, the ink is stored
  * as the light it leaves, as Adobe's programs write it. */
-static FX_INLINE uint8_t fx_ink_to_light(unsigned ink, unsigned black, int inverted) {
+static FX_ALWAYS_INLINE uint8_t fx_ink_to_light(unsigned ink, unsigned black, int inverted) {
     unsigned ink_light = inverted ? ink : 255 - ink, black_light = inverted ? black : 255 - black;
     return (uint8_t)((ink_light * black_light + 127) / 255);
 }

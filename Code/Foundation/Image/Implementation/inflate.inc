@@ -62,7 +62,7 @@ typedef struct fx_inflate {
     uint32_t distance_table[FX_DIST_ENOUGH];
 } fx_inflate;
 
-static FX_INLINE uint32_t fx_reverse_bits(uint32_t code, unsigned length) {
+static FX_ALWAYS_INLINE uint32_t fx_reverse_bits(uint32_t code, unsigned length) {
     uint32_t reversed = 0;
     for (unsigned bit_index = 0; bit_index < length; bit_index++) {
         reversed = (reversed << 1) | (code & 1);
@@ -72,12 +72,12 @@ static FX_INLINE uint32_t fx_reverse_bits(uint32_t code, unsigned length) {
 }
 
 /* Bytes of input not yet taken into the bit buffer. */
-static FX_INLINE size_t fx_in_left(const fx_inflate *state) { return (size_t)(state->input_end - state->input); }
+static FX_ALWAYS_INLINE size_t fx_in_left(const fx_inflate *state) { return (size_t)(state->input_end - state->input); }
 
 /* Refill so at least 56 bits are buffered. Past the end of the input, zero
  * bytes, counted in `bytes_past_end`: whether they were used is checked where
  * it matters (fx_inflate_overrun). `input` itself never passes the end. */
-static FX_INLINE void fx_refill(fx_inflate *state) {
+static FX_ALWAYS_INLINE void fx_refill(fx_inflate *state) {
     if (fx_in_left(state) >= 8) {
         state->bit_buffer |= fx_load64le(state->input) << state->bit_count;
         state->input += (63 - state->bit_count) >> 3;
@@ -98,13 +98,13 @@ static FX_INLINE void fx_refill(fx_inflate *state) {
 
 /* Whether bits past the real end of the input have been consumed: more
  * made-up bytes than whole bytes still buffered, which are the latest. */
-static FX_INLINE int fx_inflate_overrun(const fx_inflate *state) {
+static FX_ALWAYS_INLINE int fx_inflate_overrun(const fx_inflate *state) {
     return state->bytes_past_end > (state->bit_count >> 3);
 }
 
 /* The next whole byte of input, the bit buffer's whole bytes given back -
  * after aligning to a byte - or NULL if that is past the end. */
-static FX_INLINE const uint8_t *fx_inflate_byte_at(const fx_inflate *state) {
+static FX_ALWAYS_INLINE const uint8_t *fx_inflate_byte_at(const fx_inflate *state) {
     size_t buffered = state->bit_count >> 3;
     if (state->bytes_past_end > buffered) return NULL;
     return state->input - (buffered - state->bytes_past_end);
@@ -258,7 +258,7 @@ static void fx_symbol_meanings(uint16_t *literal_values, uint8_t *literal_extras
 }
 
 /* Look one code up: returns the final entry, having consumed its bits. */
-static FX_INLINE uint32_t fx_decode(fx_inflate *state, const uint32_t *table, unsigned table_bits) {
+static FX_ALWAYS_INLINE uint32_t fx_decode(fx_inflate *state, const uint32_t *table, unsigned table_bits) {
     uint32_t entry = table[state->bit_buffer & ((1u << table_bits) - 1)];
     if (FX_UNLIKELY(entry & FX_E_SUB)) {
         state->bit_buffer >>= table_bits;
@@ -271,7 +271,7 @@ static FX_INLINE uint32_t fx_decode(fx_inflate *state, const uint32_t *table, un
     return entry;
 }
 
-static FX_INLINE uint32_t fx_take(fx_inflate *state, unsigned bits_wanted) {
+static FX_ALWAYS_INLINE uint32_t fx_take(fx_inflate *state, unsigned bits_wanted) {
     uint32_t value = (uint32_t)(state->bit_buffer & ((1ull << bits_wanted) - 1));
     state->bit_buffer >>= bits_wanted;
     state->bit_count -= bits_wanted;
@@ -350,7 +350,7 @@ static uint32_t fx_adler32(const uint8_t *data, size_t length) {
  * sixteen bytes - to run over. */
 #define FX_SLACK 32
 
-static FX_INLINE void fx_copy_match(uint8_t *destination, size_t distance, size_t length) {
+static FX_ALWAYS_INLINE void fx_copy_match(uint8_t *destination, size_t distance, size_t length) {
     const uint8_t *source = destination - distance;
 #if FX_SSE2
     if (distance >= 16) {

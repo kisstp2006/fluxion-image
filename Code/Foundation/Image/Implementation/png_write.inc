@@ -16,7 +16,7 @@ typedef struct fx_png_writing {
     size_t deflate_at, stage_at, raw_at, rows_at, total;
 } fx_png_writing;
 
-static FX_INLINE size_t fx_align64(size_t size) { return (size + 63) & ~(size_t)63; }
+static FX_ALWAYS_INLINE size_t fx_align64(size_t size) { return (size + 63) & ~(size_t)63; }
 
 static size_t fx_source_bpp(const fx_image_source *source) { return source->format == FX_IMAGE_RGB8 ? 3 : 4; }
 
@@ -37,7 +37,7 @@ static fx_image_status fx_source_check(const fx_image_source *source) {
 }
 
 /* Row pixel_y of the picture, counted from the top. */
-static FX_INLINE const uint8_t *fx_source_row(const fx_image_source *source, uint32_t pixel_y) {
+static FX_ALWAYS_INLINE const uint8_t *fx_source_row(const fx_image_source *source, uint32_t pixel_y) {
     uint32_t stored_row = source->origin == FX_IMAGE_BOTTOM_LEFT ? source->height - 1 - pixel_y : pixel_y;
     return (const uint8_t *)source->pixels + (size_t)stored_row * (size_t)source->row_pitch;
 }
@@ -66,7 +66,7 @@ static fx_image_status fx_png_writing_of(const fx_image_source *source, const fx
 }
 
 /* The sum of the bytes as signed: how well a filtered row may compress. */
-static FX_INLINE uint64_t fx_signed_sum(const uint8_t *bytes, size_t length) {
+static FX_ALWAYS_INLINE uint64_t fx_signed_sum(const uint8_t *bytes, size_t length) {
     uint64_t sum = 0;
     size_t index = 0;
 #if FX_SSE2
@@ -84,7 +84,7 @@ static FX_INLINE uint64_t fx_signed_sum(const uint8_t *bytes, size_t length) {
 }
 
 /* How many of a row's bytes are the same as the pixel's to the left. */
-static FX_INLINE size_t fx_png_run_bytes(const uint8_t *current, size_t length, size_t bytes_per_pixel) {
+static FX_ALWAYS_INLINE size_t fx_png_run_bytes(const uint8_t *current, size_t length, size_t bytes_per_pixel) {
     size_t same = 0, index = bytes_per_pixel;
 #if FX_SSE2
     for (; index + 16 <= length; index += 16) {
@@ -103,7 +103,7 @@ static FX_INLINE size_t fx_png_run_bytes(const uint8_t *current, size_t length, 
 
 /* Filter `current` (which has bytes_per_pixel bytes of nought before it, as
  * `above` has) by filter filter_type into filtered. */
-static FX_INLINE void fx_png_filter(unsigned filter_type, const uint8_t *current, const uint8_t *above, size_t length,
+static FX_ALWAYS_INLINE void fx_png_filter(unsigned filter_type, const uint8_t *current, const uint8_t *above, size_t length,
                                    size_t bytes_per_pixel, uint8_t *filtered) {
     const uint8_t *left = current - bytes_per_pixel, *above_left = above - bytes_per_pixel;
     switch (filter_type) {

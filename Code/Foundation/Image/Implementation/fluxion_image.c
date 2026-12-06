@@ -7,16 +7,10 @@
 #include "fluxion_image.h"
 
 #if defined(__GNUC__) || defined(__clang__)
-# define FX_INLINE inline __attribute__((always_inline))
-# define FX_LIKELY(condition) __builtin_expect(!!(condition), 1)
-# define FX_UNLIKELY(condition) __builtin_expect(!!(condition), 0)
 # define FX_MEMCPY(destination, source, size) __builtin_memcpy((destination), (source), (size))
 # define FX_MEMSET(destination, value, size) __builtin_memset((destination), (value), (size))
 #else
 # include <string.h>
-# define FX_INLINE __forceinline
-# define FX_LIKELY(condition) (condition)
-# define FX_UNLIKELY(condition) (condition)
 # define FX_MEMCPY(destination, source, size) memcpy((destination), (source), (size))
 # define FX_MEMSET(destination, value, size) memset((destination), (value), (size))
 #endif
@@ -26,35 +20,35 @@
 # define FX_SSE2 1
 #endif
 
-static FX_INLINE uint64_t fx_load64(const void *source) {
+static FX_ALWAYS_INLINE uint64_t fx_load64(const void *source) {
     uint64_t value;
     FX_MEMCPY(&value, source, 8);
     return value;
 }
-static FX_INLINE void fx_store64(void *destination, uint64_t value) { FX_MEMCPY(destination, &value, 8); }
-static FX_INLINE uint32_t fx_load32(const void *source) {
+static FX_ALWAYS_INLINE void fx_store64(void *destination, uint64_t value) { FX_MEMCPY(destination, &value, 8); }
+static FX_ALWAYS_INLINE uint32_t fx_load32(const void *source) {
     uint32_t value;
     FX_MEMCPY(&value, source, 4);
     return value;
 }
-static FX_INLINE void fx_store32(void *destination, uint32_t value) { FX_MEMCPY(destination, &value, 4); }
+static FX_ALWAYS_INLINE void fx_store32(void *destination, uint32_t value) { FX_MEMCPY(destination, &value, 4); }
 
-static FX_INLINE int fx_little_endian(void) {
+static FX_ALWAYS_INLINE int fx_little_endian(void) {
     const uint16_t one = 1;
     return *(const uint8_t *)&one == 1;
 }
 
-static FX_INLINE uint64_t fx_load64le(const uint8_t *source) {
+static FX_ALWAYS_INLINE uint64_t fx_load64le(const uint8_t *source) {
     if (fx_little_endian()) return fx_load64(source);
     uint64_t value = 0;
     for (int byte_index = 7; byte_index >= 0; byte_index--) value = value << 8 | source[byte_index];
     return value;
 }
 
-static FX_INLINE uint32_t fx_be32(const uint8_t *source) {
+static FX_ALWAYS_INLINE uint32_t fx_be32(const uint8_t *source) {
     return (uint32_t)source[0] << 24 | (uint32_t)source[1] << 16 | (uint32_t)source[2] << 8 | source[3];
 }
-static FX_INLINE uint16_t fx_be16(const uint8_t *source) { return (uint16_t)(source[0] << 8 | source[1]); }
+static FX_ALWAYS_INLINE uint16_t fx_be16(const uint8_t *source) { return (uint16_t)(source[0] << 8 | source[1]); }
 
 #include "crc_tables.inc"
 
@@ -104,14 +98,14 @@ static int fx_starts_with(const uint8_t *bytes, size_t length, const uint8_t *pr
     return 1;
 }
 
-static FX_INLINE size_t fx_align8(size_t size) { return (size + 7) & ~(size_t)7; }
+static FX_ALWAYS_INLINE size_t fx_align8(size_t size) { return (size + 7) & ~(size_t)7; }
 
 /* Scratch is the caller's, and may sit at any address: a plan asks for
  * fifteen bytes more than the work needs, and the work starts at the first
  * multiple of sixteen in it, where its tables and floats may be read whole. */
-static FX_INLINE uint64_t fx_scratch_padded(uint64_t size) { return size ? size + 15 : 0; }
+static FX_ALWAYS_INLINE uint64_t fx_scratch_padded(uint64_t size) { return size ? size + 15 : 0; }
 /* No scratch asked for, none touched: an empty one may be any pointer. */
-static FX_INLINE uint8_t *fx_scratch_aligned(void *scratch, uint64_t scratch_size) {
+static FX_ALWAYS_INLINE uint8_t *fx_scratch_aligned(void *scratch, uint64_t scratch_size) {
     if (!scratch || !scratch_size) return NULL;
     return (uint8_t *)scratch + ((16 - ((uintptr_t)scratch & 15)) & 15);
 }
@@ -183,7 +177,7 @@ static int fx_chunks_next(fx_chunks *chunks, fx_chunk *chunk, fx_image_status *s
     return 1;
 }
 
-static FX_INLINE int fx_is(const uint8_t *kind, const char *name) {
+static FX_ALWAYS_INLINE int fx_is(const uint8_t *kind, const char *name) {
     return kind[0] == (uint8_t)name[0] && kind[1] == (uint8_t)name[1] && kind[2] == (uint8_t)name[2] &&
            kind[3] == (uint8_t)name[3];
 }
@@ -300,7 +294,7 @@ FX_IMAGE_API fx_image_status fx_image_png_plan(const void *input_bytes, size_t l
  * never read but from `in` and `previous`, which have the next row or slack
  * after them. */
 
-static FX_INLINE uint8_t fx_paeth(uint8_t left, uint8_t above, uint8_t upper_left) {
+static FX_ALWAYS_INLINE uint8_t fx_paeth(uint8_t left, uint8_t above, uint8_t upper_left) {
     int estimate = (int)left + above - upper_left;
     int distance_left = estimate > left ? estimate - left : left - estimate;
     int distance_above = estimate > above ? estimate - above : above - estimate;
@@ -312,12 +306,12 @@ static FX_INLINE uint8_t fx_paeth(uint8_t left, uint8_t above, uint8_t upper_lef
 
 /* The plain loops, from `offset` on: each byte against the one bytes_per_pixel
  * before it, which out already holds. */
-static FX_INLINE void fx_sub_tail(uint8_t *out, const uint8_t *in, size_t offset, size_t stride,
+static FX_ALWAYS_INLINE void fx_sub_tail(uint8_t *out, const uint8_t *in, size_t offset, size_t stride,
                                   size_t bytes_per_pixel) {
     for (; offset < bytes_per_pixel && offset < stride; offset++) out[offset] = in[offset];
     for (; offset < stride; offset++) out[offset] = (uint8_t)(in[offset] + out[offset - bytes_per_pixel]);
 }
-static FX_INLINE void fx_avg_tail(uint8_t *out, const uint8_t *in, const uint8_t *previous, size_t offset,
+static FX_ALWAYS_INLINE void fx_avg_tail(uint8_t *out, const uint8_t *in, const uint8_t *previous, size_t offset,
                                   size_t stride, size_t bytes_per_pixel) {
     if (offset == 0 && bytes_per_pixel <= 2) {
         /* One or two bytes a pixel: the byte to the left kept in a register
@@ -345,7 +339,7 @@ static FX_INLINE void fx_avg_tail(uint8_t *out, const uint8_t *in, const uint8_t
     for (; offset < stride; offset++)
         out[offset] = (uint8_t)(in[offset] + (((unsigned)out[offset - bytes_per_pixel] + previous[offset]) >> 1));
 }
-static FX_INLINE void fx_paeth_tail(uint8_t *out, const uint8_t *in, const uint8_t *previous, size_t offset,
+static FX_ALWAYS_INLINE void fx_paeth_tail(uint8_t *out, const uint8_t *in, const uint8_t *previous, size_t offset,
                                     size_t stride, size_t bytes_per_pixel) {
     if (offset == 0 && bytes_per_pixel == 1) {
         uint8_t left = 0, upper_left = 0;
@@ -368,25 +362,25 @@ static FX_INLINE void fx_paeth_tail(uint8_t *out, const uint8_t *in, const uint8
 # if defined(__SSSE3__)
 #  include <tmmintrin.h>
 # endif
-static FX_INLINE __m128i fx_load16(const uint8_t *source) { return _mm_loadu_si128((const __m128i *)source); }
-static FX_INLINE void fx_store16(uint8_t *destination, __m128i value) {
+static FX_ALWAYS_INLINE __m128i fx_load16(const uint8_t *source) { return _mm_loadu_si128((const __m128i *)source); }
+static FX_ALWAYS_INLINE void fx_store16(uint8_t *destination, __m128i value) {
     _mm_storeu_si128((__m128i *)destination, value);
 }
 /* The first twelve bytes only: the four after them may be a row still to be
  * undone. */
-static FX_INLINE void fx_store12(uint8_t *destination, __m128i value) {
+static FX_ALWAYS_INLINE void fx_store12(uint8_t *destination, __m128i value) {
     _mm_storel_epi64((__m128i *)destination, value);
     fx_store32(destination + 8, (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(value, 8)));
 }
 /* Pixels of three bytes, each in the first three bytes of its own register,
  * side by side again. */
-static FX_INLINE __m128i fx_join3(__m128i p0, __m128i p1, __m128i p2, __m128i p3) {
+static FX_ALWAYS_INLINE __m128i fx_join3(__m128i p0, __m128i p1, __m128i p2, __m128i p3) {
     const __m128i three = _mm_setr_epi8(-1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
     return _mm_or_si128(_mm_or_si128(_mm_and_si128(p0, three), _mm_slli_si128(_mm_and_si128(p1, three), 3)),
                         _mm_or_si128(_mm_slli_si128(_mm_and_si128(p2, three), 6),
                                      _mm_slli_si128(_mm_and_si128(p3, three), 9)));
 }
-static FX_INLINE __m128i fx_join4(__m128i p0, __m128i p1, __m128i p2, __m128i p3) {
+static FX_ALWAYS_INLINE __m128i fx_join4(__m128i p0, __m128i p1, __m128i p2, __m128i p3) {
     return _mm_unpacklo_epi64(_mm_unpacklo_epi32(p0, p1), _mm_unpacklo_epi32(p2, p3));
 }
 
@@ -471,7 +465,7 @@ static void fx_up_sse2(uint8_t *out, const uint8_t *in, const uint8_t *previous,
 
 /* (a + b) >> 1 a byte at a time: the rounded-up average, less one where it
  * rounded. */
-static FX_INLINE __m128i fx_average_down(__m128i a, __m128i b) {
+static FX_ALWAYS_INLINE __m128i fx_average_down(__m128i a, __m128i b) {
     return _mm_sub_epi8(_mm_avg_epu8(a, b), _mm_and_si128(_mm_xor_si128(a, b), _mm_set1_epi8(1)));
 }
 
@@ -506,7 +500,7 @@ static void fx_avg_sse2(uint8_t *out, const uint8_t *in, const uint8_t *previous
     fx_avg_tail(out, in, previous, offset, stride, bytes_per_pixel);
 }
 
-static FX_INLINE __m128i fx_abs16(__m128i value) {
+static FX_ALWAYS_INLINE __m128i fx_abs16(__m128i value) {
 # if defined(__SSSE3__)
     return _mm_abs_epi16(value);
 # else
@@ -519,7 +513,7 @@ static FX_INLINE __m128i fx_abs16(__m128i value) {
  * upper_left, which the row above alone gives (`from_left`, signed); to above,
  * left - upper_left; to upper_left, the two summed. The nearest wins, left
  * before above before upper_left - libpng's way. */
-static FX_INLINE __m128i fx_paeth_pick(__m128i left, __m128i above, __m128i upper_left, __m128i from_left) {
+static FX_ALWAYS_INLINE __m128i fx_paeth_pick(__m128i left, __m128i above, __m128i upper_left, __m128i from_left) {
     __m128i from_above = _mm_sub_epi16(left, upper_left);
     __m128i from_upper_left = fx_abs16(_mm_add_epi16(from_above, from_left));
     from_above = fx_abs16(from_above);
@@ -630,7 +624,7 @@ typedef struct fx_png_colours {
     uint16_t transparent[3];
 } fx_png_colours;
 
-static FX_INLINE unsigned fx_sample(const uint8_t *row, size_t index, unsigned bit_depth) {
+static FX_ALWAYS_INLINE unsigned fx_sample(const uint8_t *row, size_t index, unsigned bit_depth) {
     switch (bit_depth) {
     case 1: return (row[index >> 3] >> (7 - (index & 7))) & 1;
     case 2: return (row[index >> 2] >> (6 - 2 * (index & 3))) & 3;
@@ -640,7 +634,7 @@ static FX_INLINE unsigned fx_sample(const uint8_t *row, size_t index, unsigned b
     }
 }
 
-static FX_INLINE uint8_t fx_to_byte(unsigned sample, unsigned bit_depth) {
+static FX_ALWAYS_INLINE uint8_t fx_to_byte(unsigned sample, unsigned bit_depth) {
     switch (bit_depth) {
     case 1: return sample ? 255 : 0;
     case 2: return (uint8_t)(sample * 85);
@@ -650,7 +644,7 @@ static FX_INLINE uint8_t fx_to_byte(unsigned sample, unsigned bit_depth) {
     }
 }
 
-static FX_INLINE uint32_t fx_rgba(uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha) {
+static FX_ALWAYS_INLINE uint32_t fx_rgba(uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha) {
     uint8_t channels[4] = {red, green, blue, alpha};
     return fx_load32(channels);
 }
@@ -658,7 +652,7 @@ static FX_INLINE uint32_t fx_rgba(uint8_t red, uint8_t green, uint8_t blue, uint
 /* Samples of 1, 2 or 4 bits (or 8, for a table of 256), each looked up in
  * lookup; out_of_palette says which index is past the palette. Returns
  * non-zero if one was. */
-static FX_INLINE unsigned fx_expand_packed(const uint8_t *row, uint32_t width, unsigned bit_depth,
+static FX_ALWAYS_INLINE unsigned fx_expand_packed(const uint8_t *row, uint32_t width, unsigned bit_depth,
                                            const uint32_t *lookup, const uint8_t *out_of_palette, uint8_t *output) {
     const unsigned samples_per_byte = 8 / bit_depth, sample_mask = (1u << bit_depth) - 1;
     unsigned any_out_of_palette = 0;

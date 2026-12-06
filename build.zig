@@ -34,6 +34,7 @@ pub fn build(b: *std.Build) void {
     });
     // The C core: everything the Zig API reads and writes with.
     mod.addIncludePath(b.path(module_dir));
+    useFoundation(b, mod);
     mod.addCSourceFile(.{ .file = b.path(module_dir ++ "/Implementation/fluxion_image.c"), .flags = core_flags });
 
     // zig build test
@@ -75,6 +76,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = target.result.os.tag != .freestanding,
     });
     bench_lib.addIncludePath(b.path(module_dir));
+    useFoundation(b, bench_lib);
     bench_lib.addCSourceFile(.{ .file = b.path(module_dir ++ "/Implementation/fluxion_image.c"), .flags = &c_flags });
     const bench_mod = b.createModule(.{
         .root_source_file = b.path("bench/bench.zig"),
@@ -95,6 +97,7 @@ pub fn build(b: *std.Build) void {
     const static = b.addLibrary(.{ .name = "fluxion_image_static", .linkage = .static, .root_module = cModule(b, target, optimize, cFlags(b, optimize, c_debug, &.{"-ffreestanding"}), false) });
     const shared = b.addLibrary(.{ .name = "fluxion_image", .linkage = .dynamic, .root_module = cModule(b, target, optimize, cFlags(b, optimize, c_debug, &.{ "-DFX_IMAGE_SHARED", "-DFX_IMAGE_BUILD" }), true) });
     shared.installHeader(b.path(module_dir ++ "/fluxion_image.h"), "fluxion_image.h");
+    shared.installHeader(b.dependency("fluxion_foundation", .{}).path("Code/Foundation/Basics/fluxion_basics.h"), "fluxion_basics.h");
     const install_shared = b.addInstallArtifact(shared, .{});
     const install_static = b.addInstallArtifact(static, .{});
     const native_step = b.step("native", "Build the C core as a shared and a static library");
@@ -104,6 +107,7 @@ pub fn build(b: *std.Build) void {
     // zig build test-native: the C API from C, against the static library.
     const c_test_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
     c_test_mod.addIncludePath(b.path(module_dir));
+    useFoundation(b, c_test_mod);
     c_test_mod.addCSourceFile(.{ .file = b.path(tests_dir ++ "/native_c.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
     c_test_mod.linkLibrary(static);
     const c_tests = b.addExecutable(.{ .name = "fluxion-image-c-tests", .root_module = c_test_mod });
@@ -176,9 +180,18 @@ fn cFlags(b: *std.Build, optimize: std.lang.Optimize, c_debug: bool, extra: []co
 fn cModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, flags: []const []const u8, shared: bool) *std.Build.Module {
     const m = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = shared and target.result.os.tag != .freestanding, .pic = true });
     m.addIncludePath(b.path(module_dir));
+    useFoundation(b, m);
     m.addCSourceFile(.{
         .file = b.path(module_dir ++ "/Implementation/fluxion_image.c"),
         .flags = flags,
     });
     return m;
+}
+
+/// The Fluxion Foundation's headers: fluxion_basics.h, which the C header
+/// includes, and fluxion_test.h, which the C tests do.
+fn useFoundation(b: *std.Build, m: anytype) void {
+    const foundation = b.dependency("fluxion_foundation", .{});
+    m.addIncludePath(foundation.path("Code/Foundation/Basics"));
+    m.addIncludePath(foundation.path("Code/Foundation/Testing"));
 }

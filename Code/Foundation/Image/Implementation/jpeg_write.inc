@@ -24,21 +24,21 @@ static const uint32_t fx_fdct_basis_bits[8][8] = {
     {0x3dc7c5bcu, 0xbe8e39d6u, 0x3ed4db2du, 0xbefb14bdu, 0x3efb14c1u, 0xbed4db31u, 0x3e8e39e9u, 0xbdc7c614u},
 };
 
-static FX_INLINE float fx_fdct_basis(unsigned frequency, unsigned sample) {
+static FX_ALWAYS_INLINE float fx_fdct_basis(unsigned frequency, unsigned sample) {
     float value;
     FX_MEMCPY(&value, &fx_fdct_basis_bits[frequency][sample], 4);
     return value;
 }
 
 #if defined(__AVX__) && !defined(FX_IMAGE_NO_SIMD)
-static FX_INLINE void fx_f8_store(fx_f8 vector, float *destination) { _mm256_storeu_ps(destination, vector); }
+static FX_ALWAYS_INLINE void fx_f8_store(fx_f8 vector, float *destination) { _mm256_storeu_ps(destination, vector); }
 #elif FX_SSE2
-static FX_INLINE void fx_f8_store(fx_f8 vector, float *destination) {
+static FX_ALWAYS_INLINE void fx_f8_store(fx_f8 vector, float *destination) {
     _mm_storeu_ps(destination, vector.low);
     _mm_storeu_ps(destination + 4, vector.high);
 }
 #else
-static FX_INLINE void fx_f8_store(fx_f8 vector, float *destination) {
+static FX_ALWAYS_INLINE void fx_f8_store(fx_f8 vector, float *destination) {
     for (int lane = 0; lane < 8; lane++) destination[lane] = vector.lanes[lane];
 }
 #endif
@@ -145,7 +145,7 @@ static void fx_jw_bytes(fx_jw *bit_writer, const void *bytes, size_t length) {
 }
 
 /* Up to 32 bits, at most 24 of them held over. */
-static FX_INLINE void fx_jw_put(fx_jw *bit_writer, uint32_t code, unsigned length) {
+static FX_ALWAYS_INLINE void fx_jw_put(fx_jw *bit_writer, uint32_t code, unsigned length) {
     bit_writer->held_bits = bit_writer->held_bits << length | code;
     bit_writer->held_count += length;
     if (bit_writer->held_count >= 32) {
@@ -186,19 +186,19 @@ static void fx_jw_finish(fx_jw *bit_writer) {
     bit_writer->held_bits = 0;
 }
 
-static FX_INLINE unsigned fx_jw_size(int32_t value) {
+static FX_ALWAYS_INLINE unsigned fx_jw_size(int32_t value) {
     uint32_t magnitude = (uint32_t)(value < 0 ? -value : value);
     unsigned bit_count = 0;
     while (magnitude) bit_count++, magnitude >>= 1;
     return bit_count;
 }
 
-static FX_INLINE void fx_jw_symbol(fx_jw *bit_writer, const fx_jw_codes *codes, unsigned symbol) {
+static FX_ALWAYS_INLINE void fx_jw_symbol(fx_jw *bit_writer, const fx_jw_codes *codes, unsigned symbol) {
     uint32_t entry = codes->code_of[symbol];
     fx_jw_put(bit_writer, entry & 0xFFFF, entry >> 16);
 }
 
-static FX_INLINE void fx_jw_value(fx_jw *bit_writer, int32_t value, unsigned size) {
+static FX_ALWAYS_INLINE void fx_jw_value(fx_jw *bit_writer, int32_t value, unsigned size) {
     if (!size) return;
     uint32_t bits = (uint32_t)(value < 0 ? value - 1 : value);
     fx_jw_put(bit_writer, bits & ((1u << size) - 1), size);
@@ -208,7 +208,7 @@ static FX_INLINE void fx_jw_value(fx_jw *bit_writer, int32_t value, unsigned siz
 
 /* The block's frequencies, row by row: its rows transformed, then its
  * columns, eight frequencies at once. */
-static FX_INLINE void fx_fdct(const float *block, const fx_f8 *basis_transposed, float *frequencies) {
+static FX_ALWAYS_INLINE void fx_fdct(const float *block, const fx_f8 *basis_transposed, float *frequencies) {
     fx_f8 rows[8];
     for (unsigned sample_y = 0; sample_y < 8; sample_y++) {
         fx_f8 sum = fx_f8_zero();
@@ -224,7 +224,7 @@ static FX_INLINE void fx_fdct(const float *block, const fx_f8 *basis_transposed,
     }
 }
 
-static FX_INLINE void fx_jw_block(fx_jw *bit_writer, const float *samples, const fx_f8 *basis_transposed,
+static FX_ALWAYS_INLINE void fx_jw_block(fx_jw *bit_writer, const float *samples, const fx_f8 *basis_transposed,
                                   const float *quantisers, int32_t *previous_dc, const fx_jw_codes *dc,
                                   const fx_jw_codes *ac) {
     float coefficients[64];

@@ -27,16 +27,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(_WIN32) && defined(FX_IMAGE_SHARED)
-# if defined(FX_IMAGE_BUILD)
-#  define FX_IMAGE_API __declspec(dllexport)
-# else
-#  define FX_IMAGE_API __declspec(dllimport)
-# endif
-#elif defined(FX_IMAGE_SHARED) && defined(FX_IMAGE_BUILD) && defined(__GNUC__)
-# define FX_IMAGE_API __attribute__((visibility("default")))
-#else
+#include "fluxion_basics.h"
+
+#if !defined(FX_IMAGE_SHARED)
 # define FX_IMAGE_API
+#elif defined(FX_IMAGE_BUILD)
+# define FX_IMAGE_API FX_EXPORT
+#else
+# define FX_IMAGE_API FX_IMPORT
 #endif
 
 #ifdef __cplusplus

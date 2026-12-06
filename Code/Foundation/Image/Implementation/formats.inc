@@ -12,9 +12,9 @@
 
 #include "srgb_table.inc"
 
-static FX_INLINE uint16_t fx_le16(const uint8_t *bytes) { return (uint16_t)(bytes[0] | bytes[1] << 8); }
+static FX_ALWAYS_INLINE uint16_t fx_le16(const uint8_t *bytes) { return (uint16_t)(bytes[0] | bytes[1] << 8); }
 
-static FX_INLINE uint32_t fx_le32(const uint8_t *bytes) {
+static FX_ALWAYS_INLINE uint32_t fx_le32(const uint8_t *bytes) {
     return (uint32_t)bytes[0] | (uint32_t)bytes[1] << 8 | (uint32_t)bytes[2] << 16 | (uint32_t)bytes[3] << 24;
 }
 
@@ -24,7 +24,7 @@ static int fx_starts_with_text(const uint8_t *bytes, size_t length, const char *
     return fx_starts_with(bytes, length, (const uint8_t *)text, text_length);
 }
 
-static FX_INLINE void fx_put_pixel(uint8_t *destination, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha) {
+static FX_ALWAYS_INLINE void fx_put_pixel(uint8_t *destination, uint8_t red, uint8_t green, uint8_t blue, uint8_t alpha) {
     destination[0] = red;
     destination[1] = green;
     destination[2] = blue;
@@ -33,7 +33,7 @@ static FX_INLINE void fx_put_pixel(uint8_t *destination, uint8_t red, uint8_t gr
 
 /* A sample of `bits` bits, as eight: the top of it when it has more, spread
  * over the whole range when it has fewer. */
-static FX_INLINE uint8_t fx_scale_to_byte(uint32_t value, unsigned bits) {
+static FX_ALWAYS_INLINE uint8_t fx_scale_to_byte(uint32_t value, unsigned bits) {
     if (bits == 0) return 0;
     if (bits >= 8) return (uint8_t)(value >> (bits - 8));
     const uint32_t largest = (1u << bits) - 1;
@@ -141,14 +141,14 @@ static int fx_tga_header_read(const uint8_t *bytes, size_t length, fx_tga_header
 
 /* Fifteen or sixteen bits, five a channel, little-endian: opaque, as other
  * readers take it. */
-static FX_INLINE void fx_tga_five_bits(const uint8_t *source, uint8_t *destination) {
+static FX_ALWAYS_INLINE void fx_tga_five_bits(const uint8_t *source, uint8_t *destination) {
     const unsigned value = fx_le16(source);
     fx_put_pixel(destination, fx_scale_to_byte((value >> 10) & 31, 5), fx_scale_to_byte((value >> 5) & 31, 5),
                  fx_scale_to_byte(value & 31, 5), 255);
 }
 
 /* One true-colour or grey pixel, or a colour-map entry. */
-static FX_INLINE void fx_tga_colour(const uint8_t *source, unsigned bits, int grey, uint8_t *destination) {
+static FX_ALWAYS_INLINE void fx_tga_colour(const uint8_t *source, unsigned bits, int grey, uint8_t *destination) {
     if (grey) {
         fx_put_pixel(destination, source[0], source[0], source[0], bits == 16 ? source[1] : 255);
         return;
@@ -216,7 +216,7 @@ static fx_image_status fx_tga_convert(const fx_tga_header *header, const uint8_t
 }
 
 /* Where the file's row `row` goes: the picture comes out top row first. */
-static FX_INLINE uint8_t *fx_tga_row(const fx_tga_header *header, uint8_t *pixels, uint32_t row) {
+static FX_ALWAYS_INLINE uint8_t *fx_tga_row(const fx_tga_header *header, uint8_t *pixels, uint32_t row) {
     const uint32_t target = header->top_down ? row : header->height - 1 - row;
     return pixels + (size_t)target * header->width * 4;
 }
@@ -346,7 +346,7 @@ static void fx_bmp_channel_of(uint32_t mask, fx_bmp_channel *channel) {
     while (mask & 1) mask >>= 1, channel->bits++;
 }
 
-static FX_INLINE uint8_t fx_bmp_sample(uint32_t value, const fx_bmp_channel *channel) {
+static FX_ALWAYS_INLINE uint8_t fx_bmp_sample(uint32_t value, const fx_bmp_channel *channel) {
     return fx_scale_to_byte((value & channel->mask) >> channel->shift, channel->bits);
 }
 
@@ -462,7 +462,7 @@ static fx_image_status fx_bmp_plan(const uint8_t *bytes, size_t length, const fx
 }
 
 /* A palette entry, blue first. Past the palette: black. */
-static FX_INLINE void fx_bmp_palette_colour(const uint8_t *bytes, const fx_bmp_header *header, unsigned index,
+static FX_ALWAYS_INLINE void fx_bmp_palette_colour(const uint8_t *bytes, const fx_bmp_header *header, unsigned index,
                                             uint8_t *destination) {
     if (index >= header->palette_entries) {
         fx_put_pixel(destination, 0, 0, 0, 255);
@@ -833,7 +833,7 @@ static const uint8_t *fx_hdr_scanline(const uint8_t *input, const uint8_t *input
 }
 
 /* 2 to the power `exponent`, for -149 to 127, made from its bits. */
-static FX_INLINE float fx_power_of_two(int exponent) {
+static FX_ALWAYS_INLINE float fx_power_of_two(int exponent) {
     uint32_t bits;
     if (exponent >= -126) {
         bits = (uint32_t)(exponent + 127) << 23;
@@ -848,7 +848,7 @@ static FX_INLINE float fx_power_of_two(int exponent) {
 /* An RGBE pixel as three floats: each mantissa byte over 256, times 2 to the
  * shared exponent less 128 - as Greg Ward's rgbe.c reads it, and the loaders
  * built on it. An exponent of nought is black. */
-static FX_INLINE void fx_rgbe_to_float(const uint8_t *rgbe, float *destination) {
+static FX_ALWAYS_INLINE void fx_rgbe_to_float(const uint8_t *rgbe, float *destination) {
     if (rgbe[3] == 0) {
         destination[0] = destination[1] = destination[2] = 0.0f;
     } else {
@@ -860,7 +860,7 @@ static FX_INLINE void fx_rgbe_to_float(const uint8_t *rgbe, float *destination) 
     destination[3] = 1.0f;
 }
 
-static FX_INLINE uint8_t fx_linear_to_srgb_byte(float linear) {
+static FX_ALWAYS_INLINE uint8_t fx_linear_to_srgb_byte(float linear) {
     if (!(linear > 0.0f)) return 0; /* NaN too */
     if (linear >= 1.0f) return 255;
     return fx_srgb_table[(int)(linear * (float)(FX_SRGB_STEPS - 1) + 0.5f)];

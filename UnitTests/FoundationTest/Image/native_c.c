@@ -6,17 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "fluxion_test.h"
 #include "fluxion_image.h"
-
-static int failures;
-
-#define CHECK(cond)                                                          \
-    do {                                                                     \
-        if (!(cond)) {                                                       \
-            fprintf(stderr, "%s:%d: failed: %s\n", __FILE__, __LINE__, #cond); \
-            failures++;                                                      \
-        }                                                                    \
-    } while (0)
 
 /* A picture with something in it: gradients, a hard edge, an alpha. */
 static unsigned char *picture(uint32_t w, uint32_t h) {
@@ -72,32 +63,32 @@ static void png_round_trip(void) {
     fx_image_png_options options = {1, 0};
 
     uint64_t scratch_size = 0;
-    CHECK(fx_image_png_encode_scratch(&src, &options, &scratch_size) == FX_IMAGE_OK);
-    CHECK(scratch_size > 0);
+    FX_CHECK(fx_image_png_encode_scratch(&src, &options, &scratch_size) == FX_IMAGE_OK);
+    FX_CHECK(scratch_size > 0);
     unsigned char *scratch_block = malloc((size_t)scratch_size + 1);
     void *scratch = scratch_block + 1; /* at an odd address, as a caller may hand it */
     uint64_t bound = fx_image_png_encode_bound(&src, &options);
     fx_image_buffer buffer = {malloc((size_t)bound), (size_t)bound, 0};
     fx_image_writer writer = {fx_image_buffer_write, &buffer};
-    CHECK(fx_image_png_encode(&src, &options, scratch, &writer) == FX_IMAGE_OK);
-    CHECK(buffer.length > 8 && buffer.length <= bound);
-    CHECK(fx_image_kind_of(buffer.data, buffer.length) == FX_IMAGE_KIND_PNG);
+    FX_CHECK(fx_image_png_encode(&src, &options, scratch, &writer) == FX_IMAGE_OK);
+    FX_CHECK(buffer.length > 8 && buffer.length <= bound);
+    FX_CHECK(fx_image_kind_of(buffer.data, buffer.length) == FX_IMAGE_KIND_PNG);
 
     uint32_t sw = 0, sh = 0;
-    CHECK(fx_image_size(buffer.data, buffer.length, &sw, &sh) == FX_IMAGE_OK && sw == w && sh == h);
+    FX_CHECK(fx_image_size(buffer.data, buffer.length, &sw, &sh) == FX_IMAGE_OK && sw == w && sh == h);
 
     fx_image_plan plan;
     unsigned char *back = decode(buffer.data, buffer.length, &plan);
-    CHECK(back != NULL);
-    if (back) CHECK(memcmp(back, pixels, (size_t)w * h * 4) == 0);
+    FX_CHECK(back != NULL);
+    if (back) FX_CHECK(memcmp(back, pixels, (size_t)w * h * 4) == 0);
     free(back);
 
     /* A buffer too small says so, as a writer that refused. */
     fx_image_buffer small = {malloc(64), 64, 0};
     fx_image_writer small_writer = {fx_image_buffer_write, &small};
-    CHECK(fx_image_png_encode(&src, &options, scratch, &small_writer) == FX_IMAGE_WRITE_FAILED);
+    FX_CHECK(fx_image_png_encode(&src, &options, scratch, &small_writer) == FX_IMAGE_WRITE_FAILED);
     fx_image_writer no = {refuse, NULL};
-    CHECK(fx_image_png_encode(&src, &options, scratch, &no) == FX_IMAGE_WRITE_FAILED);
+    FX_CHECK(fx_image_png_encode(&src, &options, scratch, &no) == FX_IMAGE_WRITE_FAILED);
 
     free(small.data);
     free(buffer.data);
@@ -113,14 +104,14 @@ static void jpeg_round_trip(void) {
     uint64_t bound = fx_image_jpeg_encode_bound(&src, &options);
     fx_image_buffer buffer = {malloc((size_t)bound), (size_t)bound, 0};
     fx_image_writer writer = {fx_image_buffer_write, &buffer};
-    CHECK(fx_image_jpeg_encode(&src, &options, &writer) == FX_IMAGE_OK);
-    CHECK(fx_image_kind_of(buffer.data, buffer.length) == FX_IMAGE_KIND_JPEG);
+    FX_CHECK(fx_image_jpeg_encode(&src, &options, &writer) == FX_IMAGE_OK);
+    FX_CHECK(fx_image_kind_of(buffer.data, buffer.length) == FX_IMAGE_KIND_JPEG);
 
     fx_image_plan plan;
     unsigned char *back = decode(buffer.data, buffer.length, &plan);
-    CHECK(back != NULL);
+    FX_CHECK(back != NULL);
     if (back) {
-        CHECK(plan.width == w && plan.height == h);
+        FX_CHECK(plan.width == w && plan.height == h);
         /* Close, and opaque. */
         long long sum = 0;
         int opaque = 1;
@@ -128,8 +119,8 @@ static void jpeg_round_trip(void) {
             for (int c = 0; c < 3; c++) sum += abs((int)back[i * 4 + c] - (int)pixels[i * 4 + c]);
             opaque &= back[i * 4 + 3] == 255;
         }
-        CHECK(sum / ((long long)w * h * 3) < 4);
-        CHECK(opaque);
+        FX_CHECK(sum / ((long long)w * h * 3) < 4);
+        FX_CHECK(opaque);
     }
     free(back);
     free(buffer.data);
@@ -144,33 +135,28 @@ static void refusals(void) {
     uint64_t size;
 
     src.width = 0;
-    CHECK(fx_image_png_encode_scratch(&src, NULL, &size) == FX_IMAGE_EMPTY_IMAGE);
-    CHECK(fx_image_jpeg_encode(&src, NULL, &writer) == FX_IMAGE_EMPTY_IMAGE);
+    FX_CHECK(fx_image_png_encode_scratch(&src, NULL, &size) == FX_IMAGE_EMPTY_IMAGE);
+    FX_CHECK(fx_image_jpeg_encode(&src, NULL, &writer) == FX_IMAGE_EMPTY_IMAGE);
     src.width = 4;
     src.pixels_size = 63;
-    CHECK(fx_image_png_encode_scratch(&src, NULL, &size) == FX_IMAGE_PIXELS_TOO_SHORT);
-    CHECK(fx_image_jpeg_encode(&src, NULL, &writer) == FX_IMAGE_PIXELS_TOO_SHORT);
+    FX_CHECK(fx_image_png_encode_scratch(&src, NULL, &size) == FX_IMAGE_PIXELS_TOO_SHORT);
+    FX_CHECK(fx_image_jpeg_encode(&src, NULL, &writer) == FX_IMAGE_PIXELS_TOO_SHORT);
     src.width = 70000;
-    CHECK(fx_image_jpeg_encode(&src, NULL, &writer) == FX_IMAGE_TOO_LARGE);
-    CHECK(fx_image_png_encode_bound(&src, NULL) == 0);
+    FX_CHECK(fx_image_jpeg_encode(&src, NULL, &writer) == FX_IMAGE_TOO_LARGE);
+    FX_CHECK(fx_image_png_encode_bound(&src, NULL) == 0);
 
     static const unsigned char not_a_picture[] = "not a picture";
     fx_image_plan plan;
-    CHECK(fx_image_plan_decode(not_a_picture, sizeof not_a_picture, NULL, &plan) == FX_IMAGE_UNKNOWN_FORMAT);
-    CHECK(fx_image_png_plan(not_a_picture, sizeof not_a_picture, NULL, &plan) == FX_IMAGE_NOT_A_PNG);
-    CHECK(fx_image_kind_of(not_a_picture, sizeof not_a_picture) == FX_IMAGE_KIND_NONE);
+    FX_CHECK(fx_image_plan_decode(not_a_picture, sizeof not_a_picture, NULL, &plan) == FX_IMAGE_UNKNOWN_FORMAT);
+    FX_CHECK(fx_image_png_plan(not_a_picture, sizeof not_a_picture, NULL, &plan) == FX_IMAGE_NOT_A_PNG);
+    FX_CHECK(fx_image_kind_of(not_a_picture, sizeof not_a_picture) == FX_IMAGE_KIND_NONE);
     free(buffer.data);
 }
 
 int main(void) {
-    CHECK(fx_image_abi_version() == FX_IMAGE_ABI_VERSION);
+    FX_CHECK(fx_image_abi_version() == FX_IMAGE_ABI_VERSION);
     png_round_trip();
     jpeg_round_trip();
     refusals();
-    if (failures) {
-        fprintf(stderr, "%d failed\n", failures);
-        return 1;
-    }
-    printf("fluxion-image C API: all passed\n");
-    return 0;
+    return fx_test_result("fluxion-image C API");
 }
