@@ -7,6 +7,9 @@
 //!   zig build bench -- --out image.json              and written as fluxion-bench-v1
 //!   zig build bench -- --write-manifest m.json       what every picture decodes to
 //!   zig build bench -- --check-manifest m.json       ...and whether it still does
+//!   zig build bench -- --reuse                       reading into kept memory: one
+//!                                                    `image.Scratch` and one pixel
+//!                                                    buffer, as a loader thread keeps
 //!
 //! The pictures are made by this program from a fixed seed, so every run and
 //! every machine reads the same bytes: photographs (smooth fields and grain),
@@ -64,6 +67,7 @@ pub fn main(init: std.process.Init) !void {
     var rounds: usize = 9;
     var only: ?[]const u8 = null;
     var dump_dir: ?[]const u8 = null;
+    var reuse = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
@@ -88,6 +92,8 @@ pub fn main(init: std.process.Init) !void {
             i += 1;
         } else if (std.mem.eql(u8, a, "--quick")) {
             rounds = 5;
+        } else if (std.mem.eql(u8, a, "--reuse")) {
+            reuse = true;
         } else {
             std.debug.print("unknown argument: {s}\n", .{a});
             return error.BadArgument;
@@ -232,10 +238,12 @@ pub fn main(init: std.process.Init) !void {
 
     // ------------------------------------------------------------- timings
     var results: std.ArrayList(Result) = .empty;
+    var kept: Kept = .{};
+    defer kept.deinit(gpa);
     try out.print("{s:<28}{s:>12}{s:>12}{s:>10}\n", .{ "case", "median", "p95", "MP/s" });
     for (cases.items) |case| {
         if (only) |o| if (std.mem.indexOf(u8, case.name, o) == null) continue;
-        const r = try timeDecode(gpa, io, case, rounds);
+        const r = try timeDecode(gpa, io, case, rounds, if (reuse) &kept else null);
         try results.append(arena, r);
         try printResult(out, r);
     }
@@ -278,8 +286,10 @@ pub fn main(init: std.process.Init) !void {
         });
         for (results.items, 0..) |r, k| {
             const mps = @as(f64, @floatFromInt(r.pixels)) / (@as(f64, @floatFromInt(r.ns_median)) / 1e9) / 1e6;
-            try w.print("  {{\"lib\": \"image\", \"case\": \"{s}\", \"better\": \"lower\", \"ns_median\": {d}, \"ns_p95\": {d}, \"bytes\": {d}, \"iters\": {d}, \"extra\": {{\"pixels\": {d}, \"mpix_s\": {d:.2}}}}}{s}\n", .{
-                r.name, r.ns_median, r.ns_p95, r.bytes, r.iters, r.pixels, mps, if (k + 1 < results.items.len) "," else "",
+            const median: f64 = @floatFromInt(r.ns_median);
+            const spread = if (r.ns_median > 0) 100 * (@as(f64, @floatFromInt(r.ns_p95)) - median) / median else 0;
+            try w.print("  {{\"lib\": \"image\", \"case\": \"{s}\", \"better\": \"lower\", \"ns_median\": {d}, \"ns_p95\": {d}, \"bytes\": {d}, \"iters\": {d}, \"extra\": {{\"spread_pct\": {d:.2}, \"pixels\": {d}, \"mpix_s\": {d:.2}}}}}{s}\n", .{
+                r.name, r.ns_median, r.ns_p95, r.bytes, r.iters, spread, r.pixels, mps, if (k + 1 < results.items.len) "," else "",
             });
         }
         try w.writeAll(" ]}\n");
@@ -303,27 +313,48 @@ fn nanosSince(io: Io, start: Io.Timestamp) u64 {
 
 /// Each round decodes every file of the case `reps` times, `reps` chosen so
 /// a round takes at least 30 ms; the result is per operation.
-fn timeDecode(gpa: Allocator, io: Io, case: Case, rounds: usize) !Result {
+fn timeDecode(gpa: Allocator, io: Io, case: Case, rounds: usize, kept: ?*Kept) !Result {
     var bytes: u64 = 0;
     for (case.files) |f| bytes += f.len;
 
     // Warm up, and find how many operations make a round.
     const start = Io.Timestamp.now(io, .awake);
-    try decodeAll(gpa, case);
+    try decodeAll(gpa, case, kept);
     const once = @max(nanosSince(io, start), 1);
     const reps: u64 = @max(1, (30 * std.time.ns_per_ms) / once);
 
     var samples: [32]u64 = undefined;
     for (0..rounds) |r| {
         const t = Io.Timestamp.now(io, .awake);
-        for (0..reps) |_| try decodeAll(gpa, case);
+        for (0..reps) |_| try decodeAll(gpa, case, kept);
         samples[r] = nanosSince(io, t) / reps;
     }
     return summarise(case.name, samples[0..rounds], reps * rounds, case.pixels, bytes);
 }
 
-fn decodeAll(gpa: Allocator, case: Case) !void {
+/// What `--reuse` keeps from one decode to the next.
+const Kept = struct {
+    scratch: image.Scratch = .{},
+    pixels: []u8 = &.{},
+
+    fn deinit(self: *Kept, gpa: Allocator) void {
+        self.scratch.deinit(gpa);
+        gpa.free(self.pixels);
+    }
+};
+
+fn decodeAll(gpa: Allocator, case: Case, kept: ?*Kept) !void {
     for (case.files) |f| {
+        if (kept) |k| {
+            const p = try image.plan(f, .{});
+            if (k.pixels.len < p.pixels_len) {
+                gpa.free(k.pixels);
+                k.pixels = &.{};
+                k.pixels = try gpa.alloc(u8, p.pixels_len);
+            }
+            try image.decodeInto(gpa, &p, f, k.pixels[0..p.pixels_len], &k.scratch);
+            continue;
+        }
         var d = try image.decode(gpa, f);
         d.deinit(gpa);
     }

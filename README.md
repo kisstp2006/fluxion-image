@@ -79,7 +79,7 @@ libjpeg's own reading: a float inverse DCT, colour halved across or down
 brought back by libjpeg's triangle filters, and its fixed-point YCbCr to RGB.
 Against libjpeg-turbo the test pictures differ by three steps in a channel at
 worst, and by well under one in a hundred on average. A four-megapixel photo
-takes about 45 ms in a release build.
+takes about 38 ms in a release build.
 
 **A JPEG is written baseline, in colour**, the kind everything reads, from the
 same `Image` a PNG is written from:
@@ -117,6 +117,24 @@ Any other kind comes back as floats too, its bytes over 255.
 
 Nothing here allocates except through the allocator it is handed. What
 `encode` takes it borrows; what `decode` returns it owns, until `deinit`.
+
+**A loader reading picture after picture keeps its memory.** `decode` asks
+for a picture's working memory and gives it back, and fresh pages cost the
+system time to hand out as they are first touched - 8-14 ms for a 2048²
+picture before a byte is decoded. A `Scratch` is kept instead, one per thread
+that decodes, and grows to the largest picture it has seen:
+
+```zig
+var scratch: image.Scratch = .{};
+defer scratch.deinit(gpa);
+const p = try image.plan(bytes, .{});
+try image.decodeInto(gpa, &p, bytes, staging[0..p.pixels_len], &scratch); // into the caller's pixels
+// or image.decodeScratch(gpa, bytes, .{}, &scratch), which allocates the pixels as decode does
+```
+
+Bytes already checked - a pak whose contents were hashed when it was built -
+can be read with `.verify_checksums = false`, which skips PNG's CRCs and
+zlib's Adler-32; the pixels are the same either way.
 
 ## Install
 
@@ -186,7 +204,13 @@ Image.EncodeJpeg(stream, frame, 960, 540, new JpegOptions { Quality = 85 },
 ```
 
 A failure throws `ImageException`, whose `Status` is the core's; a stream that
-throws while being written to has its own exception passed on.
+throws while being written to has its own exception passed on. An
+`ImageDecoder` keeps its scratch from one picture to the next, as `Scratch`
+does, and `DecodeInto` reads into a buffer of the caller's.
+
+From C the same holds: a scratch kept, grown when a plan's `scratch_size` is
+bigger than it, and handed to every `fx_image_decode` costs nothing after the
+first.
 
 ## How fast
 
@@ -195,14 +219,19 @@ Against the Zig implementation this one replaced, on the same machine, from
 
 | | Before | Now | |
 | --- | --- | --- | --- |
-| PNG, 2048² RGB photo, read | 127.5 | 58.5 | 2.2× |
-| PNG, 2048² RGBA atlas, read | 57.1 | 26.2 | 2.2× |
-| PNG, every other colour type and depth, read | | | 1.5-2.5× |
-| JPEG, 2048² 4:2:0 at 90, read | 84.1 | 42.9 | 2.0× |
-| JPEG, 2048² 4:4:4 at 95, read | 103.5 | 61.0 | 1.7× |
+| PNG, 2048² RGB photo, read | 127.5 | 46.1 | 2.8× |
+| PNG, 2048² RGBA atlas, read | 57.1 | 14.8 | 3.9× |
+| PNG, every other colour type and depth, read | | | 1.6-3.5× |
+| JPEG, 2048² 4:2:0 at 90, read | 84.1 | 37.9 | 2.2× |
+| JPEG, 2048² 4:4:4 at 95, read | 103.5 | 47.9 | 2.2× |
 | PNG, 2048² atlas, written | 163.9 (389,611 bytes) | 93.7 (370,696 bytes) | 1.7×, 5% smaller |
 | PNG, 2048² photo, written | 380.8 (11,491,098 bytes) | 206.5 (5,526,715 bytes) | 1.8×, half the size |
 | JPEG, 2048² at 90, written | 80.7 | 38.6 | 2.1×, the same bytes |
+
+Reading into kept memory - one `Scratch` and one pixel buffer, as a loader
+thread keeps them (`zig build bench -- --reuse`) - takes the system's handing
+out of fresh pages away as well: the RGB photo in 40.0, the atlas in 8.7 and
+the JPEG at 90 in 24.2.
 
 The four kinds only read, against `stb_image` 2.28 on the same 2048² photo
 (milliseconds, the median of nine; stb reads neither a QOI nor, from memory,
@@ -286,6 +315,11 @@ zig build bench -Doptimize=ReleaseFast
 zig build example       # write zig-out/gradient.png, and read it back
 zig build docs          # generate API docs into zig-out/docs
 ```
+
+The C core is compiled optimised even in a Debug build - unoptimised it reads
+a picture eight to eighteen times slower, which a program being debugged should
+not have to wait for. `-Dc-debug=true` compiles it as the Zig is, at -O0 with
+UBSan, for stepping through it.
 
 ## Licence
 

@@ -11,14 +11,19 @@
  *
  * Included into fluxion_image.c, which provides fx_load64le and friends. */
 
-#define FX_LITLEN_BITS 11
+/* The literal/length main table's index: twelve bits for a picture big enough
+ * that its blocks are long, eleven for a small one, where building the
+ * table is a larger part of the work. */
+#define FX_LITLEN_BITS 12
+#define FX_LITLEN_BITS_SMALL 11
+#define FX_LITLEN_SMALL_BELOW (128u << 10)
 #define FX_DIST_BITS 8
 /* Main table plus every subtable. The prefixes whose longest code is L bits
  * long hold the n_L codes of that length, consecutive in canonical order, so
  * there are at most n_L / 2^(L-root) + 2 of them, each 2^(L-root) entries:
  * all the subtables together are at most the number of codes plus twice the
  * largest subtable of every length. fx_build_table checks it anyway. */
-#define FX_LITLEN_ENOUGH (2048 + 288 + 2 * (2 + 4 + 8 + 16))
+#define FX_LITLEN_ENOUGH ((1 << FX_LITLEN_BITS) + 288 + 2 * (2 + 4 + 8 + 16))
 #define FX_DIST_ENOUGH (256 + 32 + 2 * (2 + 4 + 8 + 16 + 32 + 64 + 128))
 
 /* An entry: bits 0-3 the codeword's length (or, for a subtable pointer, the
@@ -30,6 +35,10 @@
 #define FX_E_SUB 0x400u
 #define FX_E_INVALID 0x800u
 #define FX_E_LENGTH 0x000u
+/* With FX_E_LITERAL, in the main literal/length table: two literals, the
+ * first in bits 16-23 and the second in bits 24-31, whose codes together are
+ * no longer than the index - bits 0-3 their two lengths summed. */
+#define FX_E_PAIR 0x1000u
 
 static const uint16_t fx_len_base[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
                                          35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
@@ -194,6 +203,25 @@ static int fx_build_table(uint32_t *table, unsigned capacity, unsigned table_bit
     return 0;
 }
 
+/* Where the code at an index is a literal and the bits after it hold all of
+ * another literal's code, the entry becomes both: half the look-ups for a run
+ * of literals. Downwards, so that the entry an index leads on to - at a
+ * smaller index, the first code's bits shifted out - is still a single one
+ * when it is read. */
+static void fx_pair_literals(uint32_t *table, unsigned table_bits) {
+    for (uint32_t index = 1u << table_bits; index-- > 0;) {
+        uint32_t first = table[index];
+        if ((first & (FX_E_LITERAL | FX_E_SUB | FX_E_INVALID)) != FX_E_LITERAL) continue;
+        unsigned first_length = first & 15;
+        uint32_t second = table[index >> first_length];
+        if ((second & (FX_E_LITERAL | FX_E_SUB | FX_E_INVALID)) != FX_E_LITERAL) continue;
+        unsigned second_length = second & 15;
+        if (first_length + second_length > table_bits) continue;
+        table[index] = (first & 0x00FF0000u) | (second & 0x00FF0000u) << 8 | FX_E_LITERAL | FX_E_PAIR |
+                       (first_length + second_length);
+    }
+}
+
 /* The meaning of each literal/length symbol and each distance symbol. */
 static void fx_symbol_meanings(uint16_t *literal_values, uint8_t *literal_extras, uint32_t *literal_kinds,
                                uint16_t *distance_values, uint8_t *distance_extras, uint32_t *distance_kinds) {
@@ -318,11 +346,23 @@ static uint32_t fx_adler32(const uint8_t *data, size_t length) {
 }
 
 /* Copy a match of `length` bytes from `distance` back. The output has at
- * least FX_SLACK bytes of room after its end for word copies to run over. */
+ * least FX_SLACK bytes of room after its end for word copies - of up to
+ * sixteen bytes - to run over. */
 #define FX_SLACK 32
 
 static FX_INLINE void fx_copy_match(uint8_t *destination, size_t distance, size_t length) {
     const uint8_t *source = destination - distance;
+#if FX_SSE2
+    if (distance >= 16) {
+        uint8_t *end = destination + length;
+        do {
+            _mm_storeu_si128((__m128i *)destination, _mm_loadu_si128((const __m128i *)source));
+            destination += 16;
+            source += 16;
+        } while (destination < end);
+        return;
+    }
+#endif
     if (distance >= 8) {
         uint8_t *end = destination + length;
         do {
@@ -386,6 +426,7 @@ static fx_image_status fx_zlib_inflate(fx_inflate *state, const uint8_t *input, 
 
     uint8_t *output_at = out;
     uint8_t *const output_end = out + wanted;
+    const unsigned literal_bits = wanted < FX_LITLEN_SMALL_BELOW ? FX_LITLEN_BITS_SMALL : FX_LITLEN_BITS;
     int last_block;
     do {
         fx_refill(state);
@@ -478,66 +519,140 @@ static fx_image_status fx_zlib_inflate(fx_inflate *state, const uint8_t *input, 
             literal_count = 288;
             distance_count = 32;
         }
-        if (fx_build_table(state->literal_length_table, FX_LITLEN_ENOUGH, FX_LITLEN_BITS, lengths, literal_count,
+        if (fx_build_table(state->literal_length_table, FX_LITLEN_ENOUGH, literal_bits, lengths, literal_count,
                            literal_values, literal_extras, literal_kinds, 1) != 0)
             return FX_IMAGE_CORRUPT_IMAGE_DATA;
+        fx_pair_literals(state->literal_length_table, literal_bits);
         if (fx_build_table(state->distance_table, FX_DIST_ENOUGH, FX_DIST_BITS, lengths + 288, distance_count,
                            distance_values, distance_extras, distance_kinds, 1) != 0)
             return FX_IMAGE_CORRUPT_IMAGE_DATA;
 
-        /* The symbols. First while the input has two words left and the output
-         * room for the most one turn can write (two literals, or a literal
-         * and a 258-byte match), with no bounds to check but the distance. */
+        /* The symbols. First while the input has 32 bytes left and the output
+         * room for the most one turn can write (two pairs of literals and a
+         * 258-byte match), with no bounds to check but the distance. The bit
+         * buffer, the input and the output are locals here, where the
+         * compiler can keep them in registers: through the state, every byte
+         * written could be one of them as far as it knows.
+         *
+         * Each turn starts with at least 56 bits. A literal, or a pair, is at
+         * most FX_LITLEN_BITS of them when it is in the main table (a longer
+         * code goes through a subtable), so three leave at least 23, enough
+         * for the next look-up; a length and its extra bits, then a distance
+         * and its extra bits, are at most 15 + 5 + 15 + 13 = 48. A literal's
+         * entry has no extra bits, so its length is its low six bits, which
+         * is how a shift by it is taken anyway: no masking on the way from one
+         * look-up to the next. */
         int ended = 0;
-        while (fx_in_left(state) >= 16 && (size_t)(output_end - output_at) >= 260) {
-            state->bit_buffer |= fx_load64le(state->input) << state->bit_count;
-            state->input += (63 - state->bit_count) >> 3;
-            state->bit_count |= 56;
-            uint32_t entry = fx_decode(state, state->literal_length_table, FX_LITLEN_BITS);
-            if (entry & FX_E_LITERAL) {
-                *output_at++ = (uint8_t)(entry >> 16);
-                entry = fx_decode(state, state->literal_length_table, FX_LITLEN_BITS);
+        if (fx_in_left(state) >= 32 && (size_t)(output_end - output_at) >= 264) {
+            uint64_t bits = state->bit_buffer;
+            unsigned bit_count = state->bit_count;
+            const uint8_t *in = state->input;
+            const uint8_t *const in_fast_end = state->input_end - 32;
+            uint8_t *op = output_at;
+            uint8_t *const out_fast_end = output_end - 264;
+            const uint32_t *const literal_table = state->literal_length_table;
+            const uint32_t *const distance_table = state->distance_table;
+            const uint32_t literal_mask = (1u << literal_bits) - 1;
+#define FX_REFILL() (bits |= fx_load64le(in) << bit_count, in += (63 - bit_count) >> 3, bit_count |= 56)
+#define FX_CONSUME(count) (bits >>= (count), bit_count -= (count))
+            int corrupt = 0;
+            while (in <= in_fast_end && op <= out_fast_end) {
+                FX_REFILL();
+                uint32_t entry = literal_table[bits & literal_mask];
                 if (entry & FX_E_LITERAL) {
-                    *output_at++ = (uint8_t)(entry >> 16);
-                    continue;
+                    FX_CONSUME(entry & 63);
+                    op[0] = (uint8_t)(entry >> 16);
+                    op[1] = (uint8_t)(entry >> 24);
+                    op += 1 + ((entry >> 12) & 1);
+                    entry = literal_table[bits & literal_mask];
+                    if (entry & FX_E_LITERAL) {
+                        FX_CONSUME(entry & 63);
+                        op[0] = (uint8_t)(entry >> 16);
+                        op[1] = (uint8_t)(entry >> 24);
+                        op += 1 + ((entry >> 12) & 1);
+                        entry = literal_table[bits & literal_mask];
+                        if (entry & FX_E_LITERAL) {
+                            FX_CONSUME(entry & 63);
+                            op[0] = (uint8_t)(entry >> 16);
+                            op[1] = (uint8_t)(entry >> 24);
+                            op += 1 + ((entry >> 12) & 1);
+                            continue;
+                        }
+                    }
+                    FX_REFILL();
                 }
-                state->bit_buffer |= fx_load64le(state->input) << state->bit_count;
-                state->input += (63 - state->bit_count) >> 3;
-                state->bit_count |= 56;
+                if (FX_UNLIKELY(entry & FX_E_SUB)) {
+                    FX_CONSUME(literal_bits);
+                    entry = literal_table[(entry >> 16) + (uint32_t)(bits & ((1u << (entry & 15)) - 1))];
+                    if (entry & FX_E_LITERAL) {
+                        FX_CONSUME(entry & 15);
+                        *op++ = (uint8_t)(entry >> 16);
+                        continue;
+                    }
+                }
+                if (FX_UNLIKELY(entry & (FX_E_END | FX_E_INVALID))) {
+                    if (entry & FX_E_INVALID) {
+                        corrupt = 1;
+                        break;
+                    }
+                    FX_CONSUME(entry & 15);
+                    ended = 1;
+                    break;
+                }
+                /* A length, its extra bits after its code. */
+                unsigned code_length = entry & 15, extra_bits = (entry >> 4) & 15;
+                size_t length = (entry >> 16) + (size_t)((bits >> code_length) & ((1u << extra_bits) - 1));
+                FX_CONSUME(code_length + extra_bits);
+                uint32_t distance_entry = distance_table[bits & ((1u << FX_DIST_BITS) - 1)];
+                if (FX_UNLIKELY(distance_entry & FX_E_SUB)) {
+                    FX_CONSUME(FX_DIST_BITS);
+                    distance_entry =
+                        distance_table[(distance_entry >> 16) + (uint32_t)(bits & ((1u << (distance_entry & 15)) - 1))];
+                }
+                if (FX_UNLIKELY(distance_entry & FX_E_INVALID)) {
+                    corrupt = 1;
+                    break;
+                }
+                code_length = distance_entry & 15;
+                extra_bits = (distance_entry >> 4) & 15;
+                size_t distance = (distance_entry >> 16) + (size_t)((bits >> code_length) & ((1u << extra_bits) - 1));
+                FX_CONSUME(code_length + extra_bits);
+                if (FX_UNLIKELY(distance > (size_t)(op - out))) {
+                    corrupt = 1;
+                    break;
+                }
+                fx_copy_match(op, distance, length);
+                op += length;
             }
-            if (FX_UNLIKELY(entry & (FX_E_END | FX_E_INVALID))) {
-                if (entry & FX_E_INVALID) return FX_IMAGE_CORRUPT_IMAGE_DATA;
-                ended = 1;
-                break;
-            }
-            size_t length = (entry >> 16) + fx_take(state, (entry >> 4) & 15);
-            uint32_t distance_entry = fx_decode(state, state->distance_table, FX_DIST_BITS);
-            if (FX_UNLIKELY(distance_entry & FX_E_INVALID)) return FX_IMAGE_CORRUPT_IMAGE_DATA;
-            if (fx_in_left(state) >= 8) {
-                state->bit_buffer |= fx_load64le(state->input) << state->bit_count;
-                state->input += (63 - state->bit_count) >> 3;
-                state->bit_count |= 56;
-            } else {
-                fx_refill(state);
-            }
-            size_t distance = (distance_entry >> 16) + fx_take(state, (distance_entry >> 4) & 15);
-            if (FX_UNLIKELY(distance > (size_t)(output_at - out))) return FX_IMAGE_CORRUPT_IMAGE_DATA;
-            fx_copy_match(output_at, distance, length);
-            output_at += length;
+#undef FX_REFILL
+#undef FX_CONSUME
+            if (corrupt) return FX_IMAGE_CORRUPT_IMAGE_DATA;
+            state->bit_buffer = bits;
+            state->bit_count = bit_count;
+            state->input = in;
+            output_at = op;
         }
         /* Then carefully, to the end of the block. */
         while (!ended) {
             fx_refill(state);
-            uint32_t entry = fx_decode(state, state->literal_length_table, FX_LITLEN_BITS);
+            uint32_t entry = fx_decode(state, state->literal_length_table, literal_bits);
             if (entry & FX_E_LITERAL) {
                 if (FX_UNLIKELY(output_at >= output_end)) return FX_IMAGE_CORRUPT_IMAGE_DATA;
                 *output_at++ = (uint8_t)(entry >> 16);
-                /* A second literal often follows; the buffer still has bits
+                if (entry & FX_E_PAIR) {
+                    if (FX_UNLIKELY(output_at >= output_end)) return FX_IMAGE_CORRUPT_IMAGE_DATA;
+                    *output_at++ = (uint8_t)(entry >> 24);
+                }
+                /* Another literal often follows; the buffer still has bits
                  * for one more code (56 - 15 - 15 >= 0). */
-                entry = fx_decode(state, state->literal_length_table, FX_LITLEN_BITS);
+                entry = fx_decode(state, state->literal_length_table, literal_bits);
                 if (entry & FX_E_LITERAL) {
                     if (FX_UNLIKELY(output_at >= output_end)) return FX_IMAGE_CORRUPT_IMAGE_DATA;
                     *output_at++ = (uint8_t)(entry >> 16);
+                    if (entry & FX_E_PAIR) {
+                        if (FX_UNLIKELY(output_at >= output_end)) return FX_IMAGE_CORRUPT_IMAGE_DATA;
+                        *output_at++ = (uint8_t)(entry >> 24);
+                    }
                     continue;
                 }
                 fx_refill(state);

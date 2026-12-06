@@ -290,7 +290,15 @@ FX_IMAGE_API fx_image_status fx_image_png_plan(const void *input_bytes, size_t l
     return FX_IMAGE_OK;
 }
 
-/* ---- Undoing the filters: one row, in place, against the row above. */
+/* ---- Undoing the filters: one row, from `in` into `out` - the same row,
+ * undone in place, or the picture's own row when it is already RGBA - against
+ * the row above, undone already.
+ *
+ * Every filter is integer arithmetic on bytes, so the vector versions below
+ * give exactly what the plain loops give: they only do several bytes, or a
+ * whole pixel, at once. A row's bytes past its stride are never written, and
+ * never read but from `in` and `previous`, which have the next row or slack
+ * after them. */
 
 static FX_INLINE uint8_t fx_paeth(uint8_t left, uint8_t above, uint8_t upper_left) {
     int estimate = (int)left + above - upper_left;
@@ -302,108 +310,313 @@ static FX_INLINE uint8_t fx_paeth(uint8_t left, uint8_t above, uint8_t upper_lef
     return upper_left;
 }
 
-#if FX_SSE2
-static FX_INLINE __m128i fx_load_px(const uint8_t *source, size_t bytes_per_pixel) {
-    if (bytes_per_pixel == 4) return _mm_cvtsi32_si128((int)fx_load32(source));
-    uint32_t packed = (uint32_t)source[0] | (uint32_t)source[1] << 8 | (uint32_t)source[2] << 16;
-    return _mm_cvtsi32_si128((int)packed);
+/* The plain loops, from `offset` on: each byte against the one bytes_per_pixel
+ * before it, which out already holds. */
+static FX_INLINE void fx_sub_tail(uint8_t *out, const uint8_t *in, size_t offset, size_t stride,
+                                  size_t bytes_per_pixel) {
+    for (; offset < bytes_per_pixel && offset < stride; offset++) out[offset] = in[offset];
+    for (; offset < stride; offset++) out[offset] = (uint8_t)(in[offset] + out[offset - bytes_per_pixel]);
 }
-static FX_INLINE void fx_store_px(uint8_t *destination, __m128i pixel, size_t bytes_per_pixel) {
-    uint32_t packed = (uint32_t)_mm_cvtsi128_si32(pixel);
-    if (bytes_per_pixel == 4) {
-        fx_store32(destination, packed);
-    } else {
-        destination[0] = (uint8_t)packed;
-        destination[1] = (uint8_t)(packed >> 8);
-        destination[2] = (uint8_t)(packed >> 16);
+static FX_INLINE void fx_avg_tail(uint8_t *out, const uint8_t *in, const uint8_t *previous, size_t offset,
+                                  size_t stride, size_t bytes_per_pixel) {
+    if (offset == 0 && bytes_per_pixel <= 2) {
+        /* One or two bytes a pixel: the byte to the left kept in a register
+         * rather than read back from what was just written, which costs a
+         * store's round trip on every byte. */
+        unsigned left0 = 0, left1 = 0;
+        if (bytes_per_pixel == 1) {
+            for (; offset < stride; offset++) {
+                left0 = (in[offset] + ((left0 + previous[offset]) >> 1)) & 0xFF;
+                out[offset] = (uint8_t)left0;
+            }
+            return;
+        }
+        for (; offset + 2 <= stride; offset += 2) {
+            left0 = (in[offset] + ((left0 + previous[offset]) >> 1)) & 0xFF;
+            left1 = (in[offset + 1] + ((left1 + previous[offset + 1]) >> 1)) & 0xFF;
+            out[offset] = (uint8_t)left0;
+            out[offset + 1] = (uint8_t)left1;
+        }
+        if (offset < stride) out[offset] = (uint8_t)(in[offset] + ((left0 + previous[offset]) >> 1));
+        return;
     }
+    for (; offset < bytes_per_pixel && offset < stride; offset++)
+        out[offset] = (uint8_t)(in[offset] + (previous[offset] >> 1));
+    for (; offset < stride; offset++)
+        out[offset] = (uint8_t)(in[offset] + (((unsigned)out[offset - bytes_per_pixel] + previous[offset]) >> 1));
 }
-/* Paeth over whole pixels of three or four bytes, the channels side by side
- * in sixteen-bit lanes - libpng's approach. */
-static void fx_paeth_sse2(uint8_t *row, const uint8_t *previous_row, size_t stride, size_t bytes_per_pixel) {
-    const __m128i zero = _mm_setzero_si128();
+static FX_INLINE void fx_paeth_tail(uint8_t *out, const uint8_t *in, const uint8_t *previous, size_t offset,
+                                    size_t stride, size_t bytes_per_pixel) {
+    if (offset == 0 && bytes_per_pixel == 1) {
+        uint8_t left = 0, upper_left = 0;
+        for (; offset < stride; offset++) {
+            uint8_t above = previous[offset];
+            left = (uint8_t)(in[offset] + fx_paeth(left, above, upper_left));
+            upper_left = above;
+            out[offset] = left;
+        }
+        return;
+    }
+    for (; offset < bytes_per_pixel && offset < stride; offset++)
+        out[offset] = (uint8_t)(in[offset] + previous[offset]);
+    for (; offset < stride; offset++)
+        out[offset] = (uint8_t)(in[offset] + fx_paeth(out[offset - bytes_per_pixel], previous[offset],
+                                                      previous[offset - bytes_per_pixel]));
+}
+
+#if FX_SSE2
+# if defined(__SSSE3__)
+#  include <tmmintrin.h>
+# endif
+static FX_INLINE __m128i fx_load16(const uint8_t *source) { return _mm_loadu_si128((const __m128i *)source); }
+static FX_INLINE void fx_store16(uint8_t *destination, __m128i value) {
+    _mm_storeu_si128((__m128i *)destination, value);
+}
+/* The first twelve bytes only: the four after them may be a row still to be
+ * undone. */
+static FX_INLINE void fx_store12(uint8_t *destination, __m128i value) {
+    _mm_storel_epi64((__m128i *)destination, value);
+    fx_store32(destination + 8, (uint32_t)_mm_cvtsi128_si32(_mm_srli_si128(value, 8)));
+}
+/* Pixels of three bytes, each in the first three bytes of its own register,
+ * side by side again. */
+static FX_INLINE __m128i fx_join3(__m128i p0, __m128i p1, __m128i p2, __m128i p3) {
+    const __m128i three = _mm_setr_epi8(-1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    return _mm_or_si128(_mm_or_si128(_mm_and_si128(p0, three), _mm_slli_si128(_mm_and_si128(p1, three), 3)),
+                        _mm_or_si128(_mm_slli_si128(_mm_and_si128(p2, three), 6),
+                                     _mm_slli_si128(_mm_and_si128(p3, three), 9)));
+}
+static FX_INLINE __m128i fx_join4(__m128i p0, __m128i p1, __m128i p2, __m128i p3) {
+    return _mm_unpacklo_epi64(_mm_unpacklo_epi32(p0, p1), _mm_unpacklo_epi32(p2, p3));
+}
+
+/* Sub: a running sum of pixels. Within sixteen bytes it is a prefix sum by
+ * shifted adds; the last pixel of the run before is added to all of them. */
+static void fx_sub_sse2(uint8_t *out, const uint8_t *in, size_t stride, size_t bytes_per_pixel) {
+    __m128i carry = _mm_setzero_si128();
+    size_t offset = 0;
+    switch (bytes_per_pixel) {
+    case 1:
+        for (; offset + 16 <= stride; offset += 16) {
+            __m128i x = fx_load16(in + offset);
+            x = _mm_add_epi8(x, _mm_slli_si128(x, 1));
+            x = _mm_add_epi8(x, _mm_slli_si128(x, 2));
+            x = _mm_add_epi8(x, _mm_slli_si128(x, 4));
+            x = _mm_add_epi8(_mm_add_epi8(x, _mm_slli_si128(x, 8)), carry);
+            fx_store16(out + offset, x);
+            carry = _mm_srli_si128(x, 15);
+            carry = _mm_unpacklo_epi8(carry, carry);
+            carry = _mm_shuffle_epi32(_mm_shufflelo_epi16(carry, 0), 0);
+        }
+        break;
+    case 2:
+        for (; offset + 16 <= stride; offset += 16) {
+            __m128i x = fx_load16(in + offset);
+            x = _mm_add_epi8(x, _mm_slli_si128(x, 2));
+            x = _mm_add_epi8(x, _mm_slli_si128(x, 4));
+            x = _mm_add_epi8(_mm_add_epi8(x, _mm_slli_si128(x, 8)), carry);
+            fx_store16(out + offset, x);
+            carry = _mm_shuffle_epi32(_mm_shufflehi_epi16(x, 0xFF), 0xFF);
+        }
+        break;
+    case 3:
+        for (; offset + 16 <= stride; offset += 12) {
+            __m128i x = fx_load16(in + offset);
+            x = _mm_add_epi8(x, _mm_slli_si128(x, 3));
+            x = _mm_add_epi8(_mm_add_epi8(x, _mm_slli_si128(x, 6)), carry);
+            fx_store12(out + offset, x);
+            carry = _mm_srli_si128(_mm_slli_si128(x, 4), 13);
+            carry = _mm_or_si128(carry, _mm_slli_si128(carry, 3));
+            carry = _mm_or_si128(carry, _mm_slli_si128(carry, 6));
+        }
+        break;
+    case 4:
+        for (; offset + 16 <= stride; offset += 16) {
+            __m128i x = fx_load16(in + offset);
+            x = _mm_add_epi8(x, _mm_slli_si128(x, 4));
+            x = _mm_add_epi8(_mm_add_epi8(x, _mm_slli_si128(x, 8)), carry);
+            fx_store16(out + offset, x);
+            carry = _mm_shuffle_epi32(x, 0xFF);
+        }
+        break;
+    case 6:
+        for (; offset + 16 <= stride; offset += 12) {
+            __m128i x = fx_load16(in + offset);
+            x = _mm_add_epi8(_mm_add_epi8(x, _mm_slli_si128(x, 6)), carry);
+            fx_store12(out + offset, x);
+            carry = _mm_srli_si128(_mm_slli_si128(x, 4), 10);
+            carry = _mm_or_si128(carry, _mm_slli_si128(carry, 6));
+        }
+        break;
+    case 8:
+        for (; offset + 16 <= stride; offset += 16) {
+            __m128i x = fx_load16(in + offset);
+            x = _mm_add_epi8(_mm_add_epi8(x, _mm_slli_si128(x, 8)), carry);
+            fx_store16(out + offset, x);
+            carry = _mm_unpackhi_epi64(x, x);
+        }
+        break;
+    default: break;
+    }
+    fx_sub_tail(out, in, offset, stride, bytes_per_pixel);
+}
+
+/* Up, sixteen bytes at a time. */
+static void fx_up_sse2(uint8_t *out, const uint8_t *in, const uint8_t *previous, size_t stride) {
+    size_t offset = 0;
+    for (; offset + 16 <= stride; offset += 16)
+        fx_store16(out + offset, _mm_add_epi8(fx_load16(in + offset), fx_load16(previous + offset)));
+    for (; offset < stride; offset++) out[offset] = (uint8_t)(in[offset] + previous[offset]);
+}
+
+/* (a + b) >> 1 a byte at a time: the rounded-up average, less one where it
+ * rounded. */
+static FX_INLINE __m128i fx_average_down(__m128i a, __m128i b) {
+    return _mm_sub_epi8(_mm_avg_epu8(a, b), _mm_and_si128(_mm_xor_si128(a, b), _mm_set1_epi8(1)));
+}
+
+/* Average and Paeth: each pixel needs the one before it undone, so they go a
+ * pixel at a time - but four pixels' bytes are loaded at once and each pixel
+ * shifted down to the bottom of a register, where it is worked on whole. */
+static void fx_avg_sse2(uint8_t *out, const uint8_t *in, const uint8_t *previous, size_t stride,
+                        size_t bytes_per_pixel) {
+    __m128i left = _mm_setzero_si128();
+    size_t offset = 0;
+    if (bytes_per_pixel == 4) {
+        for (; offset + 16 <= stride; offset += 16) {
+            __m128i x = fx_load16(in + offset), above = fx_load16(previous + offset);
+            __m128i p0 = _mm_add_epi8(x, fx_average_down(left, above));
+            __m128i p1 = _mm_add_epi8(_mm_srli_si128(x, 4), fx_average_down(p0, _mm_srli_si128(above, 4)));
+            __m128i p2 = _mm_add_epi8(_mm_srli_si128(x, 8), fx_average_down(p1, _mm_srli_si128(above, 8)));
+            __m128i p3 = _mm_add_epi8(_mm_srli_si128(x, 12), fx_average_down(p2, _mm_srli_si128(above, 12)));
+            fx_store16(out + offset, fx_join4(p0, p1, p2, p3));
+            left = p3;
+        }
+    } else {
+        for (; offset + 16 <= stride; offset += 12) {
+            __m128i x = fx_load16(in + offset), above = fx_load16(previous + offset);
+            __m128i p0 = _mm_add_epi8(x, fx_average_down(left, above));
+            __m128i p1 = _mm_add_epi8(_mm_srli_si128(x, 3), fx_average_down(p0, _mm_srli_si128(above, 3)));
+            __m128i p2 = _mm_add_epi8(_mm_srli_si128(x, 6), fx_average_down(p1, _mm_srli_si128(above, 6)));
+            __m128i p3 = _mm_add_epi8(_mm_srli_si128(x, 9), fx_average_down(p2, _mm_srli_si128(above, 9)));
+            fx_store12(out + offset, fx_join3(p0, p1, p2, p3));
+            left = p3;
+        }
+    }
+    fx_avg_tail(out, in, previous, offset, stride, bytes_per_pixel);
+}
+
+static FX_INLINE __m128i fx_abs16(__m128i value) {
+# if defined(__SSSE3__)
+    return _mm_abs_epi16(value);
+# else
+    return _mm_max_epi16(value, _mm_sub_epi16(_mm_setzero_si128(), value));
+# endif
+}
+
+/* One pixel's Paeth predictor, its channels in sixteen-bit lanes. With the
+ * estimate left + above - upper_left: the distance to left is above -
+ * upper_left, which the row above alone gives (`from_left`, signed); to above,
+ * left - upper_left; to upper_left, the two summed. The nearest wins, left
+ * before above before upper_left - libpng's way. */
+static FX_INLINE __m128i fx_paeth_pick(__m128i left, __m128i above, __m128i upper_left, __m128i from_left) {
+    __m128i from_above = _mm_sub_epi16(left, upper_left);
+    __m128i from_upper_left = fx_abs16(_mm_add_epi16(from_above, from_left));
+    from_above = fx_abs16(from_above);
+    from_left = fx_abs16(from_left);
+    __m128i smallest = _mm_min_epi16(from_upper_left, _mm_min_epi16(from_left, from_above));
+    __m128i take_above = _mm_cmpeq_epi16(smallest, from_above);
+    __m128i take_left = _mm_cmpeq_epi16(smallest, from_left);
+    __m128i above_or_upper_left = _mm_or_si128(_mm_and_si128(take_above, above), _mm_andnot_si128(take_above, upper_left));
+    return _mm_or_si128(_mm_and_si128(take_left, left), _mm_andnot_si128(take_left, above_or_upper_left));
+}
+
+static void fx_paeth_sse2(uint8_t *out, const uint8_t *in, const uint8_t *previous, size_t stride,
+                          size_t bytes_per_pixel) {
+    const __m128i zero = _mm_setzero_si128(), low_bytes = _mm_set1_epi16(0xFF);
     __m128i left = zero, upper_left = zero;
     size_t offset = 0;
-    for (; offset + bytes_per_pixel <= stride; offset += bytes_per_pixel) {
-        __m128i above = _mm_unpacklo_epi8(fx_load_px(previous_row + offset, bytes_per_pixel), zero);
-        __m128i current = _mm_unpacklo_epi8(fx_load_px(row + offset, bytes_per_pixel), zero);
-        /* estimate - left = above - upper_left */
-        __m128i distance_left = _mm_sub_epi16(above, upper_left);
-        /* estimate - above = left - upper_left */
-        __m128i distance_above = _mm_sub_epi16(left, upper_left);
-        /* estimate - upper_left */
-        __m128i distance_upper_left = _mm_add_epi16(distance_left, distance_above);
-        distance_left = _mm_max_epi16(distance_left, _mm_sub_epi16(zero, distance_left));
-        distance_above = _mm_max_epi16(distance_above, _mm_sub_epi16(zero, distance_above));
-        distance_upper_left = _mm_max_epi16(distance_upper_left, _mm_sub_epi16(zero, distance_upper_left));
-        /* left where distance_left is the smallest; else above where distance_above <= distance_upper_left;
-         * else upper_left. */
-        __m128i smallest = _mm_min_epi16(distance_upper_left, _mm_min_epi16(distance_left, distance_above));
-        __m128i pick_above_or_upper_left =
-            _mm_or_si128(_mm_and_si128(_mm_cmpeq_epi16(smallest, distance_above), above),
-                         _mm_andnot_si128(_mm_cmpeq_epi16(smallest, distance_above), upper_left));
-        __m128i pick =
-            _mm_or_si128(_mm_and_si128(_mm_cmpeq_epi16(smallest, distance_left), left),
-                         _mm_andnot_si128(_mm_cmpeq_epi16(smallest, distance_left), pick_above_or_upper_left));
-        current = _mm_and_si128(_mm_add_epi16(current, pick), _mm_set1_epi16(0xFF));
-        fx_store_px(row + offset, _mm_packus_epi16(current, current), bytes_per_pixel);
-        upper_left = above;
-        left = current;
+    const int step = (int)bytes_per_pixel;
+    for (; offset + 16 <= stride; offset += 4 * bytes_per_pixel) {
+        __m128i x = fx_load16(in + offset), above_bytes = fx_load16(previous + offset);
+        __m128i pixels[4];
+        for (int index = 0; index < 4; index++) {
+            __m128i above, current;
+            switch (index * step) { /* constant shifts, unrolled */
+            case 0: above = above_bytes; current = x; break;
+            case 3: above = _mm_srli_si128(above_bytes, 3); current = _mm_srli_si128(x, 3); break;
+            case 4: above = _mm_srli_si128(above_bytes, 4); current = _mm_srli_si128(x, 4); break;
+            case 6: above = _mm_srli_si128(above_bytes, 6); current = _mm_srli_si128(x, 6); break;
+            case 8: above = _mm_srli_si128(above_bytes, 8); current = _mm_srli_si128(x, 8); break;
+            case 9: above = _mm_srli_si128(above_bytes, 9); current = _mm_srli_si128(x, 9); break;
+            default: above = _mm_srli_si128(above_bytes, 12); current = _mm_srli_si128(x, 12); break;
+            }
+            above = _mm_unpacklo_epi8(above, zero);
+            current = _mm_unpacklo_epi8(current, zero);
+            __m128i pick = fx_paeth_pick(left, above, upper_left, _mm_sub_epi16(above, upper_left));
+            left = _mm_and_si128(_mm_add_epi16(current, pick), low_bytes);
+            upper_left = above;
+            pixels[index] = _mm_packus_epi16(left, left);
+        }
+        if (bytes_per_pixel == 4)
+            fx_store16(out + offset, fx_join4(pixels[0], pixels[1], pixels[2], pixels[3]));
+        else
+            fx_store12(out + offset, fx_join3(pixels[0], pixels[1], pixels[2], pixels[3]));
     }
-}
-/* Average, the same way. */
-static void fx_avg_sse2(uint8_t *row, const uint8_t *previous_row, size_t stride, size_t bytes_per_pixel) {
-    const __m128i zero = _mm_setzero_si128();
-    __m128i left = zero;
-    for (size_t offset = 0; offset + bytes_per_pixel <= stride; offset += bytes_per_pixel) {
-        __m128i above = _mm_unpacklo_epi8(fx_load_px(previous_row + offset, bytes_per_pixel), zero);
-        __m128i current = _mm_unpacklo_epi8(fx_load_px(row + offset, bytes_per_pixel), zero);
-        current = _mm_and_si128(_mm_add_epi16(current, _mm_srli_epi16(_mm_add_epi16(left, above), 1)),
-                                _mm_set1_epi16(0xFF));
-        fx_store_px(row + offset, _mm_packus_epi16(current, current), bytes_per_pixel);
-        left = current;
-    }
+    fx_paeth_tail(out, in, previous, offset, stride, bytes_per_pixel);
 }
 #endif
 
-static int fx_unfilter_row(uint8_t filter, uint8_t *row, const uint8_t *previous_row, size_t stride,
-                           size_t bytes_per_pixel) {
+/* One row. previous is NULL for the first, which is against a row of noughts:
+ * Up changes nothing, Average halves the left, and Paeth picks the left. The
+ * filter is checked by the caller. */
+static void fx_unfilter_row(unsigned filter, uint8_t *out, const uint8_t *in, const uint8_t *previous,
+                            size_t stride, size_t bytes_per_pixel) {
+    if (!previous) {
+        if (filter == 2) filter = 0;
+        if (filter == 4) filter = 1;
+        if (filter == 3) {
+            for (size_t offset = 0; offset < stride; offset++)
+                out[offset] = (uint8_t)(in[offset] + (offset >= bytes_per_pixel ? out[offset - bytes_per_pixel] >> 1 : 0));
+            return;
+        }
+    }
     switch (filter) {
-    case 0: return 0;
+    case 0:
+        if (out != in) FX_MEMCPY(out, in, stride);
+        return;
     case 1:
-        for (size_t offset = bytes_per_pixel; offset < stride; offset++)
-            row[offset] = (uint8_t)(row[offset] + row[offset - bytes_per_pixel]);
-        return 0;
+#if FX_SSE2
+        fx_sub_sse2(out, in, stride, bytes_per_pixel);
+#else
+        fx_sub_tail(out, in, 0, stride, bytes_per_pixel);
+#endif
+        return;
     case 2:
-        for (size_t offset = 0; offset < stride; offset++) row[offset] = (uint8_t)(row[offset] + previous_row[offset]);
-        return 0;
+#if FX_SSE2
+        fx_up_sse2(out, in, previous, stride);
+#else
+        for (size_t offset = 0; offset < stride; offset++) out[offset] = (uint8_t)(in[offset] + previous[offset]);
+#endif
+        return;
     case 3:
 #if FX_SSE2
-        if ((bytes_per_pixel == 3 || bytes_per_pixel == 4) && stride % bytes_per_pixel == 0) {
-            fx_avg_sse2(row, previous_row, stride, bytes_per_pixel);
-            return 0;
+        if (bytes_per_pixel == 3 || bytes_per_pixel == 4) {
+            fx_avg_sse2(out, in, previous, stride, bytes_per_pixel);
+            return;
         }
 #endif
-        for (size_t offset = 0; offset < bytes_per_pixel && offset < stride; offset++)
-            row[offset] = (uint8_t)(row[offset] + (previous_row[offset] >> 1));
-        for (size_t offset = bytes_per_pixel; offset < stride; offset++)
-            row[offset] =
-                (uint8_t)(row[offset] + (((unsigned)row[offset - bytes_per_pixel] + previous_row[offset]) >> 1));
-        return 0;
-    case 4:
+        fx_avg_tail(out, in, previous, 0, stride, bytes_per_pixel);
+        return;
+    default:
 #if FX_SSE2
-        if ((bytes_per_pixel == 3 || bytes_per_pixel == 4) && stride % bytes_per_pixel == 0) {
-            fx_paeth_sse2(row, previous_row, stride, bytes_per_pixel);
-            return 0;
+        if (bytes_per_pixel == 3 || bytes_per_pixel == 4) {
+            fx_paeth_sse2(out, in, previous, stride, bytes_per_pixel);
+            return;
         }
 #endif
-        for (size_t offset = 0; offset < bytes_per_pixel && offset < stride; offset++)
-            row[offset] = (uint8_t)(row[offset] + previous_row[offset]);
-        for (size_t offset = bytes_per_pixel; offset < stride; offset++)
-            row[offset] = (uint8_t)(row[offset] + fx_paeth(row[offset - bytes_per_pixel], previous_row[offset],
-                                                           previous_row[offset - bytes_per_pixel]));
-        return 0;
-    default: return -1;
+        fx_paeth_tail(out, in, previous, 0, stride, bytes_per_pixel);
+        return;
     }
 }
 
@@ -536,7 +749,23 @@ static int fx_expand_row(const fx_png_header *header, const fx_png_colours *colo
         return 0;
     case FX_GREY:
         if (bit_depth == 8 && !colours->has_transparent) {
-            for (uint32_t pixel_x = 0; pixel_x < width; pixel_x++) {
+            uint32_t pixel_x = 0;
+#if FX_SSE2
+            /* Sixteen greys: each byte doubled, then paired with an opaque
+             * alpha, then the pairs of pairs. */
+            const __m128i opaque = _mm_set1_epi8(-1);
+            for (; pixel_x + 16 <= width; pixel_x += 16) {
+                __m128i grey = _mm_loadu_si128((const __m128i *)(row + pixel_x));
+                __m128i grey_grey_low = _mm_unpacklo_epi8(grey, grey), grey_grey_high = _mm_unpackhi_epi8(grey, grey);
+                __m128i grey_alpha_low = _mm_unpacklo_epi8(grey, opaque), grey_alpha_high = _mm_unpackhi_epi8(grey, opaque);
+                uint8_t *destination = output + (size_t)pixel_x * 4;
+                _mm_storeu_si128((__m128i *)destination, _mm_unpacklo_epi16(grey_grey_low, grey_alpha_low));
+                _mm_storeu_si128((__m128i *)(destination + 16), _mm_unpackhi_epi16(grey_grey_low, grey_alpha_low));
+                _mm_storeu_si128((__m128i *)(destination + 32), _mm_unpacklo_epi16(grey_grey_high, grey_alpha_high));
+                _mm_storeu_si128((__m128i *)(destination + 48), _mm_unpackhi_epi16(grey_grey_high, grey_alpha_high));
+            }
+#endif
+            for (; pixel_x < width; pixel_x++) {
                 uint8_t grey = row[pixel_x];
                 fx_store32(output + (size_t)pixel_x * 4, fx_rgba(grey, grey, grey, 255));
             }
@@ -684,22 +913,22 @@ static fx_image_status fx_png_decode(const uint8_t *bytes, size_t length, const 
 
     const unsigned bits_per_pixel = fx_png_channels(header.colour_type) * header.bit_depth;
     const size_t bytes_per_pixel = bits_per_pixel / 8 ? bits_per_pixel / 8 : 1;
+    /* Eight-bit RGBA rows are the picture's rows: undone straight into it,
+     * against the row above there. Any other kind is undone where it lies
+     * and then spread into RGBA while it is still in cache. */
+    const int straight = header.colour_type == FX_RGBA && header.bit_depth == 8;
+    const uint8_t *previous = NULL;
     for (uint32_t row_index = 0; row_index < header.height; row_index++) {
-        uint8_t *start = filtered_rows + (size_t)row_index * (stride + 1);
-        uint8_t *row = start + 1;
-        if (row_index == 0) {
-            /* Against a row of zeros: Up changes nothing, Sub is itself,
-             * Average halves the left, and Paeth picks the left. */
-            if (start[0] == 1 || start[0] == 4) {
-                for (size_t offset = bytes_per_pixel; offset < stride; offset++)
-                    row[offset] = (uint8_t)(row[offset] + row[offset - bytes_per_pixel]);
-            } else if (start[0] == 3) {
-                for (size_t offset = bytes_per_pixel; offset < stride; offset++)
-                    row[offset] = (uint8_t)(row[offset] + (row[offset - bytes_per_pixel] >> 1));
-            }
-        } else {
-            (void)fx_unfilter_row(start[0], row, row - stride - 1, stride, bytes_per_pixel);
+        const uint8_t *start = filtered_rows + (size_t)row_index * (stride + 1);
+        uint8_t *row = filtered_rows + (size_t)row_index * (stride + 1) + 1;
+        if (straight) {
+            uint8_t *out = pixels + (size_t)row_index * stride;
+            fx_unfilter_row(start[0], out, row, previous, stride, bytes_per_pixel);
+            previous = out;
+            continue;
         }
+        fx_unfilter_row(start[0], row, row, previous, stride, bytes_per_pixel);
+        previous = row;
         if (fx_expand_row(&header, &colours, row, pixels + (size_t)row_index * header.width * 4) != 0)
             return FX_IMAGE_CORRUPT_IMAGE_DATA;
     }

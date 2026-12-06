@@ -53,11 +53,27 @@ typedef struct fx_huffman {
     int32_t max_code[17];  /* the largest code of each length, or -1 */
     int32_t offset[17];    /* where each length's values start, less its first code */
     uint8_t values[256];
-    /* For each nine-bit prefix whose code and the extra bits after it both
-     * fit: value << 16 | run << 8 | bits used; 0 where they do not. */
-    int32_t fast_ac[512];
+    uint8_t counts[16];    /* how many codes of each length, 1 to 16 */
+    /* An AC table's, in the scratch: for each fast_ac_bits-bit prefix, what
+     * the code there says, when the code and the extra bits after it both
+     * fit - the bits they use, the run of noughts before, and the
+     * coefficient (FX_JPEG_AC_*); 0 where they do not. */
+    int32_t *fast_ac;
+    unsigned fast_ac_bits;
     int fast_ac_ready;
 } fx_huffman;
+
+/* The fast AC look-ups' width: eleven bits catch nearly every code with its
+ * extra bits, but are 8 KiB a table to clear and fill and to touch for the
+ * first time - more than a small picture's whole decode saves by them. */
+#define FX_JPEG_AC_BITS 11
+#define FX_JPEG_AC_BITS_SMALL 8
+#define FX_JPEG_AC_SMALL_BELOW (256u * 256u)
+/* An end of block, for this block alone; sixteen noughts, with nothing after. */
+#define FX_JPEG_AC_END 0x1000
+#define FX_JPEG_AC_SKIP 0x2000
+/* The scratch's first bytes: the four AC tables' fast look-ups. */
+#define FX_JPEG_TABLES_SIZE(bits) (4 * (sizeof(int32_t) << (bits)))
 
 /* Build a table from the counts of each length and the values; with
  * `check_only` (a plan), only whether the codes fit. */
@@ -66,6 +82,7 @@ static fx_image_status fx_huffman_build(fx_huffman *table, const uint8_t *counts
     table->defined = 1;
     table->fast_ac_ready = 0;
     if (!check_only) {
+        for (unsigned length = 0; length < 16; length++) table->counts[length] = counts[length];
         FX_MEMSET(table->fast, 0, sizeof table->fast);
         FX_MEMSET(table->values, 0, sizeof table->values);
         FX_MEMCPY(table->values, values, total);
@@ -97,18 +114,35 @@ static fx_image_status fx_huffman_build(fx_huffman *table, const uint8_t *counts
     return FX_IMAGE_OK;
 }
 
-/* The fast AC lookups, made the first time a scan needs them. */
-static void fx_huffman_fast_ac(fx_huffman *table) {
+/* The fast AC look-ups, made in `memory` the first time a scan needs them:
+ * every code of up to `bits` bits, in canonical order, over every prefix
+ * that starts with it. */
+static void fx_huffman_fast_ac(fx_huffman *table, unsigned bits, int32_t *memory) {
     if (table->fast_ac_ready) return;
-    for (unsigned prefix = 0; prefix < 512; prefix++) {
-        unsigned fast_entry = table->fast[prefix];
-        table->fast_ac[prefix] = 0;
-        if (!fast_entry) continue;
-        unsigned length = fast_entry >> 8, run = (fast_entry >> 4) & 15, size = fast_entry & 15;
-        if (size == 0 || length + size > 9) continue;
-        int32_t coefficient = (int32_t)((prefix >> (9 - length - size)) & ((1u << size) - 1));
-        if (coefficient < (1 << (size - 1))) coefficient = coefficient - (1 << size) + 1;
-        table->fast_ac[prefix] = (int32_t)((uint32_t)coefficient << 16) | (int32_t)(run << 8 | (length + size));
+    table->fast_ac = memory;
+    table->fast_ac_bits = bits;
+    FX_MEMSET(table->fast_ac, 0, sizeof(int32_t) << bits);
+    uint32_t code = 0;
+    unsigned value_index = 0;
+    for (unsigned length = 1; length <= bits; length++) {
+        for (unsigned code_index = 0; code_index < table->counts[length - 1]; code_index++, code++, value_index++) {
+            const unsigned symbol = table->values[value_index], run = symbol >> 4, size = symbol & 15;
+            const uint32_t first = code << (bits - length), end = (code + 1) << (bits - length);
+            for (uint32_t prefix = first; prefix < end; prefix++) {
+                int32_t entry = 0;
+                if (size == 0) {
+                    /* An end of more blocks than this one reads more bits. */
+                    if (run == 0) entry = FX_JPEG_AC_END | (int32_t)length;
+                    else if (run == 15) entry = FX_JPEG_AC_SKIP | 15 << 8 | (int32_t)length;
+                } else if (length + size <= bits) {
+                    int32_t coefficient = (int32_t)((prefix >> (bits - length - size)) & ((1u << size) - 1));
+                    if (coefficient < (1 << (size - 1))) coefficient = coefficient - (1 << size) + 1;
+                    entry = (int32_t)((uint32_t)coefficient << 16) | (int32_t)(run << 8 | (length + size));
+                }
+                table->fast_ac[prefix] = entry;
+            }
+        }
+        code <<= 1;
     }
     table->fast_ac_ready = 1;
 }
@@ -277,23 +311,45 @@ static fx_image_status fx_jpeg_first_dc(fx_jcoded *coder, int16_t *coefficients,
     return FX_IMAGE_OK;
 }
 
-static fx_image_status fx_jpeg_first_ac(fx_jcoded *coder, int16_t *coefficients, const fx_huffman *table) {
+static FX_INLINE fx_image_status fx_jpeg_first_ac(fx_jcoded *coder, int16_t *coefficients, const fx_huffman *table) {
     if (coder->end_of_band_run > 0) {
         coder->end_of_band_run--;
         return FX_IMAGE_OK;
     }
     const unsigned current_bit = coder->current_bit, band_end = coder->band_end;
+    const unsigned fast_bits = table->fast_ac_bits, fast_mask = (1u << fast_bits) - 1;
+    /* The bits held, as locals the fast path keeps in registers; the reader
+     * itself is brought up to date only to be refilled and for the slow
+     * path. Refilled less often than before every symbol, it hands out the
+     * same bits, but where it has read to - which a restart and the scan's
+     * end look at - lags; so on the way out it is filled as it would have
+     * been at the last symbol's start (`last_held`, the count there), which
+     * leaves it exactly where filling before every symbol does. */
+    uint64_t held = coder->reader.held;
+    unsigned held_count = coder->reader.held_count, last_held = 64;
     for (unsigned zigzag = coder->band_start > 1 ? coder->band_start : 1; zigzag <= band_end; zigzag++) {
-        /* A code and its extra bits in one look, when they fit in nine. */
-        fx_jbits_fill(&coder->reader);
-        int32_t fast = table->fast_ac[fx_jbits_peek(&coder->reader, 9)];
+        if (FX_UNLIKELY(held_count < fast_bits)) {
+            coder->reader.held = held;
+            coder->reader.held_count = held_count;
+            fx_jbits_fill(&coder->reader);
+            held = coder->reader.held;
+            held_count = coder->reader.held_count;
+        }
+        /* A code and its extra bits in one look, when they fit; an end of
+         * block, or a run of sixteen noughts, likewise. */
+        int32_t fast = table->fast_ac[(held >> (held_count - fast_bits)) & fast_mask];
         if (FX_LIKELY(fast != 0)) {
-            coder->reader.held_count -= (unsigned)fast & 255;
+            last_held = held_count;
+            held_count -= (unsigned)fast & 31;
+            if (fast & FX_JPEG_AC_END) break;
             zigzag += ((unsigned)fast >> 8) & 15;
-            coefficients[fx_jpeg_natural[zigzag]] =
-                fx_clamp_coefficient((int64_t)(fast >> 16) * ((int64_t)1 << current_bit));
+            if (!(fast & FX_JPEG_AC_SKIP))
+                coefficients[fx_jpeg_natural[zigzag]] =
+                    fx_clamp_coefficient((int64_t)(fast >> 16) * ((int64_t)1 << current_bit));
             continue;
         }
+        coder->reader.held = held;
+        coder->reader.held_count = held_count;
         int symbol = fx_huffman_decode(table, &coder->reader);
         if (FX_UNLIKELY(symbol < 0)) return FX_IMAGE_CORRUPT_IMAGE_DATA;
         unsigned run = (unsigned)symbol >> 4, size = (unsigned)symbol & 15;
@@ -308,9 +364,19 @@ static fx_image_status fx_jpeg_first_ac(fx_jcoded *coder, int16_t *coefficients,
             uint32_t blocks = 1u << run;
             if (run > 0) blocks += fx_jbits_take(&coder->reader, run);
             coder->end_of_band_run = blocks - 1;
-            break;
+            return FX_IMAGE_OK;
         }
+        held = coder->reader.held;
+        held_count = coder->reader.held_count;
+        last_held = 64; /* filled before that symbol already */
     }
+    coder->reader.held = held;
+    if (last_held <= 56) {
+        coder->reader.held_count = last_held;
+        fx_jbits_fill(&coder->reader);
+        held_count = coder->reader.held_count - (last_held - held_count);
+    }
+    coder->reader.held_count = held_count;
     return FX_IMAGE_OK;
 }
 
@@ -405,6 +471,7 @@ typedef struct fx_jpeg {
     size_t length;
     uint64_t max_pixels;
     uint8_t *scratch; /* NULL while planning */
+    unsigned ac_bits; /* the fast AC look-ups' width, from the picture's size */
 
     uint16_t quantisation[4][64];
     int has_quantisation[4];
@@ -461,9 +528,11 @@ static fx_image_status fx_jpeg_frame(fx_jpeg *decoder, const uint8_t *body, size
     decoder->mcus_across = fx_div_ceil(width, 8 * decoder->max_horizontal_sampling);
     decoder->mcus_down = fx_div_ceil(height, 8 * decoder->max_vertical_sampling);
 
-    /* The scratch: every component's coefficients, then its samples, then a
-     * row of each component at the picture's width and one of RGBA. */
-    uint64_t offset = 0;
+    /* The scratch: the AC tables' fast look-ups, every component's
+     * coefficients, then its samples, then a row of each component at the
+     * picture's width and one of RGBA. */
+    decoder->ac_bits = (uint64_t)width * height < FX_JPEG_AC_SMALL_BELOW ? FX_JPEG_AC_BITS_SMALL : FX_JPEG_AC_BITS;
+    uint64_t offset = FX_JPEG_TABLES_SIZE(decoder->ac_bits);
     for (unsigned index = 0; index < component_count; index++) {
         fx_jpeg_component *component = &decoder->components[index];
         component->width = fx_div_ceil(width * component->horizontal_sampling, decoder->max_horizontal_sampling);
@@ -626,7 +695,8 @@ static fx_image_status fx_jpeg_scan(fx_jpeg *decoder, const uint8_t *body, size_
     if (decoder->scratch) {
         if (coder.band_end > 0 && coder.previous_bit == 0)
             for (unsigned index = 0; index < component_count; index++)
-                fx_huffman_fast_ac(&decoder->ac_tables[ac_slots[index]]);
+                fx_huffman_fast_ac(&decoder->ac_tables[ac_slots[index]], decoder->ac_bits,
+                                   (int32_t *)(decoder->scratch + (size_t)ac_slots[index] * (sizeof(int32_t) << decoder->ac_bits)));
         int fresh[FX_JPEG_MAX_COMPONENTS];
         for (unsigned index = 0; index < component_count; index++) {
             in_scan[index]->dc_prediction = 0;
@@ -786,7 +856,10 @@ static fx_image_status fx_jpeg_read(fx_jpeg *decoder, const uint8_t *bytes, size
     /* Not the whole of it: the tables are 40 KiB, and only what says which
      * are there needs to start at nought. */
     FX_MEMSET(decoder->has_quantisation, 0, sizeof decoder->has_quantisation);
-    for (int slot = 0; slot < 4; slot++) decoder->dc_tables[slot].defined = decoder->ac_tables[slot].defined = 0;
+    for (int slot = 0; slot < 4; slot++) {
+        decoder->dc_tables[slot].defined = decoder->ac_tables[slot].defined = 0;
+        decoder->dc_tables[slot].fast_ac = decoder->ac_tables[slot].fast_ac = NULL;
+    }
     decoder->restart_interval = 0;
     decoder->framed = decoder->progressive = 0;
     decoder->width = decoder->height = 0;
@@ -967,45 +1040,124 @@ static FX_INLINE int fx_block_has_ac(const int16_t *coefficients) {
 #endif
 }
 
+static FX_INLINE unsigned fx_lowest_bit(unsigned bits) {
+#if defined(__GNUC__) || defined(__clang__)
+    return (unsigned)__builtin_ctz(bits);
+#else
+    unsigned index = 0;
+    while (!(bits & 1)) {
+        bits >>= 1;
+        index++;
+    }
+    return index;
+#endif
+}
+
+/* Which of a block's eight rows of coefficients hold anything, a bit each. */
+static FX_INLINE unsigned fx_rows_used(const int16_t *coefficients) {
+    unsigned used = 0;
+#if FX_SSE2
+    const __m128i zero = _mm_setzero_si128();
+    for (unsigned row = 0; row < 8; row++)
+        used |= (unsigned)(_mm_movemask_epi8(_mm_cmpeq_epi16(_mm_loadu_si128((const __m128i *)(coefficients + row * 8)),
+                                                             zero)) != 0xFFFF)
+                << row;
+#else
+    for (unsigned row = 0; row < 8; row++) {
+        const int16_t *coefficient = coefficients + row * 8;
+        used |= (unsigned)((coefficient[0] | coefficient[1] | coefficient[2] | coefficient[3] | coefficient[4] |
+                            coefficient[5] | coefficient[6] | coefficient[7]) != 0)
+                << row;
+    }
+#endif
+    return used;
+}
+
 /* One block: dequantised, through the inverse DCT row by row and then column
  * by column, written as eight rows of eight samples.
  *
  * The sums are the reference's, in its order. A coefficient of nought adds a
  * product of nought, which changes no sum (one that starts at +0 can never
- * become -0), so rows of noughts are left out, and a row with any coefficient
- * is summed whole without asking which. A block with only its DC is one
- * value: every row's sum is the same product, every column's the same. */
-static void fx_idct_block(const int16_t *coefficients, const uint16_t *quantisation, uint8_t *out, size_t stride,
+ * become -0), so rows of noughts are left out. A block with only its DC is
+ * one value: every row's sum is the same product, every column's the same.
+ *
+ * `quantisation` is the table as floats: a coefficient times its step as
+ * floats is the exact product rounded once, as the integer product made a
+ * float is. The columns are summed a row of coefficients at a time into all
+ * eight output rows at once, which adds the same terms to each output row in
+ * the same order as summing it alone, and leaves the rows of noughts out
+ * without asking eight times. */
+static void fx_idct_block(const int16_t *coefficients, const float *quantisation, uint8_t *out, size_t stride,
                           const fx_f8 *basis) {
     if (!fx_block_has_ac(coefficients)) {
         const float dc_cosine = fx_idct_cos(0, 0);
-        float row_sum = (float)(coefficients[0] * (int32_t)quantisation[0]) * dc_cosine;
+        float row_sum = ((float)coefficients[0] * quantisation[0]) * dc_cosine;
         float sample = 128.0f + dc_cosine * row_sum;
         uint64_t eight = (uint64_t)fx_round_byte(sample) * 0x0101010101010101ull;
         for (unsigned sample_row = 0; sample_row < 8; sample_row++) fx_store64(out + sample_row * stride, eight);
         return;
     }
     fx_f8 rows[8];
-    unsigned rows_used = 0;
-    for (unsigned frequency_v = 0; frequency_v < 8; frequency_v++) {
+    const unsigned rows_used = fx_rows_used(coefficients);
+    for (unsigned left = rows_used; left; left &= left - 1) {
+        const unsigned frequency_v = fx_lowest_bit(left);
         const int16_t *row = coefficients + frequency_v * 8;
-        if (!(row[0] | row[1] | row[2] | row[3] | row[4] | row[5] | row[6] | row[7])) continue;
+        const float *steps = quantisation + frequency_v * 8;
         float dequantised[8];
-        for (unsigned frequency_u = 0; frequency_u < 8; frequency_u++)
-            dequantised[frequency_u] = (float)(row[frequency_u] * (int32_t)quantisation[frequency_v * 8 + frequency_u]);
+#if FX_SSE2
+        __m128i row_words = _mm_loadu_si128((const __m128i *)row);
+        /* The last coefficient that is not nought: the terms after it are
+         * products of nought. */
+        const unsigned nonzero =
+            ~(unsigned)_mm_movemask_epi8(_mm_cmpeq_epi16(row_words, _mm_setzero_si128())) & 0xFFFF;
+        const unsigned last = (31 - (unsigned)__builtin_clz(nonzero)) >> 1;
+        _mm_storeu_ps(dequantised, _mm_mul_ps(_mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpacklo_epi16(row_words, row_words), 16)),
+                                              _mm_loadu_ps(steps)));
+        _mm_storeu_ps(dequantised + 4,
+                      _mm_mul_ps(_mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpackhi_epi16(row_words, row_words), 16)),
+                                 _mm_loadu_ps(steps + 4)));
+#else
+        unsigned last = 0;
+        for (unsigned frequency_u = 0; frequency_u < 8; frequency_u++) {
+            dequantised[frequency_u] = (float)row[frequency_u] * steps[frequency_u];
+            if (row[frequency_u]) last = frequency_u;
+        }
+#endif
         fx_f8 sum = fx_f8_mul(fx_f8_splat(dequantised[0]), basis[0]);
-        for (unsigned frequency_u = 1; frequency_u < 8; frequency_u++)
+        for (unsigned frequency_u = 1; frequency_u <= last; frequency_u++)
             sum = fx_f8_add(sum, fx_f8_mul(fx_f8_splat(dequantised[frequency_u]), basis[frequency_u]));
         rows[frequency_v] = sum;
-        rows_used |= 1u << frequency_v;
     }
-    for (unsigned sample_row = 0; sample_row < 8; sample_row++) {
-        fx_f8 sum = fx_f8_splat(128.0f);
-        for (unsigned frequency_v = 0; frequency_v < 8; frequency_v++)
-            if (rows_used & (1u << frequency_v))
-                sum = fx_f8_add(sum, fx_f8_mul(fx_f8_splat(fx_idct_cos(frequency_v, sample_row)), rows[frequency_v]));
-        fx_f8_store_bytes(sum, out + sample_row * stride);
+#if FX_SSE2 && !(defined(__AVX__) && !defined(FX_IMAGE_NO_SIMD))
+    /* Eight rows of two SSE halves are more registers than there are: the
+     * left four columns, then the right four. */
+    for (unsigned half = 0; half < 2; half++) {
+        __m128 samples[8];
+        for (unsigned sample_row = 0; sample_row < 8; sample_row++) samples[sample_row] = _mm_set1_ps(128.0f);
+        for (unsigned left = rows_used; left; left &= left - 1) {
+            const unsigned frequency_v = fx_lowest_bit(left);
+            const __m128 row = half ? rows[frequency_v].high : rows[frequency_v].low;
+            for (unsigned sample_row = 0; sample_row < 8; sample_row++)
+                samples[sample_row] =
+                    _mm_add_ps(samples[sample_row], _mm_mul_ps(_mm_set1_ps(fx_idct_cos(frequency_v, sample_row)), row));
+        }
+        for (unsigned sample_row = 0; sample_row < 8; sample_row++) {
+            __m128i words = _mm_packs_epi32(fx_f4_round(samples[sample_row]), _mm_setzero_si128());
+            fx_store32(out + sample_row * stride + half * 4, (uint32_t)_mm_cvtsi128_si32(_mm_packus_epi16(words, words)));
+        }
     }
+#else
+    fx_f8 samples[8];
+    for (unsigned sample_row = 0; sample_row < 8; sample_row++) samples[sample_row] = fx_f8_splat(128.0f);
+    for (unsigned left = rows_used; left; left &= left - 1) {
+        const unsigned frequency_v = fx_lowest_bit(left);
+        const fx_f8 row = rows[frequency_v];
+        for (unsigned sample_row = 0; sample_row < 8; sample_row++)
+            samples[sample_row] =
+                fx_f8_add(samples[sample_row], fx_f8_mul(fx_f8_splat(fx_idct_cos(frequency_v, sample_row)), row));
+    }
+    for (unsigned sample_row = 0; sample_row < 8; sample_row++) fx_f8_store_bytes(samples[sample_row], out + sample_row * stride);
+#endif
 }
 
 /* ---------------------------------------------------------- back to pixels */
@@ -1296,12 +1448,9 @@ static fx_image_status fx_jpeg_decode(const uint8_t *bytes, size_t length, const
     }
     for (unsigned index = 0; index < decoder->component_count; index++) {
         fx_jpeg_component *component = &decoder->components[index];
-        uint16_t ones[64];
-        const uint16_t *table = component->quantisation;
-        if (!component->has_quantisation) {
-            for (int entry = 0; entry < 64; entry++) ones[entry] = 1;
-            table = ones;
-        }
+        float table[64];
+        for (int entry = 0; entry < 64; entry++)
+            table[entry] = component->has_quantisation ? (float)component->quantisation[entry] : 1.0f;
         for (uint32_t block_row = 0; block_row < component->used_down; block_row++) {
             const int16_t *coefficients = component->coefficients + (size_t)block_row * component->blocks_across * 64;
             uint8_t *out = component->samples + (size_t)block_row * 8 * component->stride;

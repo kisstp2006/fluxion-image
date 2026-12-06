@@ -152,6 +152,31 @@ True(Img.KindOf("nope"u8) == ImageKind.None, "kind of nothing");
     True(Img.Decode(hdr).Pixels.AsSpan().SequenceEqual(new byte[] { 255, 0, 0, 255, 137, 137, 137, 255 }), "HDR as sRGB bytes");
 }
 
+// A decoder that keeps its memory gives what Decode gives, picture after picture.
+{
+    using var decoder = new ImageDecoder();
+    var pictures = new[]
+    {
+        Img.EncodePng(Picture(97, 61), 97, 61, new PngOptions { KeepAlpha = true }),
+        Img.EncodeJpeg(Picture(64, 48), 64, 48),
+        Img.EncodePng(Picture(13, 200), 13, 200),
+        Img.EncodeJpeg(Picture(300, 7), 300, 7, new JpegOptions { Chroma = Chroma.Full }),
+    };
+    foreach (var file in pictures)
+    {
+        var want = Img.Decode(file);
+        var got = decoder.Decode(file);
+        True(got.Width == want.Width && got.Kind == want.Kind && got.Pixels.AsSpan().SequenceEqual(want.Pixels), "a kept decoder's picture");
+        var into = new byte[want.Pixels.Length + 8];
+        var (w, h, kind) = decoder.DecodeInto(file, into);
+        True(w == want.Width && h == want.Height && kind == want.Kind && into.AsSpan(0, want.Pixels.Length).SequenceEqual(want.Pixels),
+             "decoded into the caller's pixels");
+        Throws(ImageStatus.BufferTooSmall, () => decoder.DecodeInto(file, new byte[want.Pixels.Length - 1]), "pixels too few");
+    }
+    decoder.Shrink();
+    True(decoder.Decode(pictures[0]).Width == 97, "a decoder after letting go");
+}
+
 if (failures != 0)
 {
     Console.Error.WriteLine($"{failures} failed");

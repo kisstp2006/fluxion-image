@@ -3,10 +3,19 @@
 const std = @import("std");
 
 const c_flags = [_][]const u8{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off" };
+/// After Zig's own flags, so they win: the C core as a release build compiles
+/// it. A Debug build of the program around it is for stepping through that
+/// program, and the core at -O0 with UBSan is 8-18 times slower - a picture
+/// that takes 40 ms takes 700. Without the sanitizer, the runtime flag
+/// Zig passes for it goes unused, which is no warning worth failing on.
+const c_optimised = [_][]const u8{ "-O2", "-fno-sanitize=undefined", "-fno-stack-protector", "-Wno-unused-command-line-argument" };
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // The C core is optimised even in a Debug build, unless asked not to.
+    const c_debug = b.option(bool, "c-debug", "Build the C core as the Zig is, -O0 and UBSan in Debug, rather than optimised") orelse false;
+    const core_flags = cFlags(b, optimize, c_debug, &.{});
 
     // The importable module. Consumers do:
     //   const image = @import("fluxion_image");
@@ -20,7 +29,7 @@ pub fn build(b: *std.Build) void {
     });
     // The C core: everything the Zig API reads and writes with.
     mod.addIncludePath(b.path("include"));
-    mod.addCSourceFile(.{ .file = b.path("native/fluxion_image.c"), .flags = &c_flags });
+    mod.addCSourceFile(.{ .file = b.path("native/fluxion_image.c"), .flags = core_flags });
 
     // zig build test
     const tests = b.addTest(.{
@@ -51,12 +60,22 @@ pub fn build(b: *std.Build) void {
 
     // zig build bench [-- --out image.json --check-manifest m.json]: reading
     // and writing timed, on pictures made from a fixed seed and the test
-    // pictures. Always optimised: a debug build's timings say nothing.
+    // pictures. Always optimised, the library with it: a debug build's
+    // timings say nothing, so the bench gets its own optimised copy.
+    const bench_optimize: std.lang.Optimize = if (optimize == .debug) .fast else optimize;
+    const bench_lib = b.createModule(.{
+        .root_source_file = b.path("src/root.zig"),
+        .target = target,
+        .optimize = bench_optimize,
+        .link_libc = target.result.os.tag != .freestanding,
+    });
+    bench_lib.addIncludePath(b.path("include"));
+    bench_lib.addCSourceFile(.{ .file = b.path("native/fluxion_image.c"), .flags = &c_flags });
     const bench_mod = b.createModule(.{
         .root_source_file = b.path("bench/bench.zig"),
         .target = target,
-        .optimize = if (optimize == .debug) .fast else optimize,
-        .imports = &.{.{ .name = "fluxion_image", .module = mod }},
+        .optimize = bench_optimize,
+        .imports = &.{.{ .name = "fluxion_image", .module = bench_lib }},
     });
     const bench = b.addExecutable(.{ .name = "fluxion-image-bench", .root_module = bench_mod });
     const run_bench = b.addRunArtifact(bench);
@@ -68,8 +87,8 @@ pub fn build(b: *std.Build) void {
     // zig build native: the C core alone, as a shared library (what C# and
     // any other language loads) and a static one, with its header. C only;
     // Zig is the compiler driver here and nothing of it is linked in.
-    const static = b.addLibrary(.{ .name = "fluxion_image_static", .linkage = .static, .root_module = cModule(b, target, optimize, false) });
-    const shared = b.addLibrary(.{ .name = "fluxion_image", .linkage = .dynamic, .root_module = cModule(b, target, optimize, true) });
+    const static = b.addLibrary(.{ .name = "fluxion_image_static", .linkage = .static, .root_module = cModule(b, target, optimize, cFlags(b, optimize, c_debug, &.{})) });
+    const shared = b.addLibrary(.{ .name = "fluxion_image", .linkage = .dynamic, .root_module = cModule(b, target, optimize, cFlags(b, optimize, c_debug, &.{ "-DFX_IMAGE_SHARED", "-DFX_IMAGE_BUILD" })) });
     shared.installHeader(b.path("include/fluxion_image.h"), "fluxion_image.h");
     const install_shared = b.addInstallArtifact(shared, .{});
     const install_static = b.addInstallArtifact(static, .{});
@@ -110,13 +129,19 @@ pub fn build(b: *std.Build) void {
     docs_step.dependOn(&install_docs.step);
 }
 
+/// The C core's flags: optimised in a Debug build unless `c_debug`, and `extra`.
+fn cFlags(b: *std.Build, optimize: std.lang.Optimize, c_debug: bool, extra: []const []const u8) []const []const u8 {
+    const optimised: []const []const u8 = if (optimize == .debug and !c_debug) &c_optimised else &.{};
+    return std.mem.concat(b.allocator, []const u8, &.{ &c_flags, optimised, extra }) catch @panic("out of memory");
+}
+
 /// The C core on its own: for a shared library, its API exported.
-fn cModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, shared: bool) *std.Build.Module {
+fn cModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, flags: []const []const u8) *std.Build.Module {
     const m = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = target.result.os.tag != .freestanding, .pic = true });
     m.addIncludePath(b.path("include"));
     m.addCSourceFile(.{
         .file = b.path("native/fluxion_image.c"),
-        .flags = if (shared) &(c_flags ++ [_][]const u8{ "-DFX_IMAGE_SHARED", "-DFX_IMAGE_BUILD" }) else &c_flags,
+        .flags = flags,
     });
     return m;
 }

@@ -418,3 +418,84 @@ public static unsafe class Image
         throw new ImageException((ImageStatus)status);
     }
 }
+
+/// <summary>
+/// Decoding that keeps the memory it works in from one picture to the next.
+/// <see cref="Image.Decode"/> asks for that memory and gives it back each
+/// time - for a 2048² PNG or JPEG some 17-19 MiB of fresh pages, which cost
+/// as much to touch the first time as a small picture costs to decode. This
+/// keeps it, grown to the largest picture it has decoded. One per thread
+/// that decodes: it is not for two at once.
+/// </summary>
+public sealed unsafe class ImageDecoder : IDisposable
+{
+    private void* _scratch;
+    private nuint _capacity;
+
+    /// <summary>Decode a file of any kind read here, as RGBA bytes, as <see cref="Image.Decode"/> does.</summary>
+    public DecodedImage Decode(ReadOnlySpan<byte> bytes, DecodeOptions? options = null)
+    {
+        var (width, height, kind, size) = Plan(bytes, options, out var plan);
+        byte[] pixels = GC.AllocateUninitializedArray<byte>(size);
+        Run(bytes, ref plan, pixels);
+        return new DecodedImage(width, height, kind, pixels);
+    }
+
+    /// <summary>
+    /// Decode into <paramref name="pixels"/>, the caller's, which must hold
+    /// width * height * 4 bytes; with those kept too, nothing is allocated.
+    /// </summary>
+    public (int Width, int Height, ImageKind Kind) DecodeInto(ReadOnlySpan<byte> bytes, Span<byte> pixels,
+                                                             DecodeOptions? options = null)
+    {
+        var (width, height, kind, size) = Plan(bytes, options, out var plan);
+        if (pixels.Length < size) throw new ImageException(ImageStatus.BufferTooSmall);
+        Run(bytes, ref plan, pixels);
+        return (width, height, kind);
+    }
+
+    /// <summary>Let go of the memory kept, if it is more than <paramref name="keep"/> bytes.</summary>
+    public void Shrink(long keep = 0)
+    {
+        if ((ulong)_capacity <= (ulong)Math.Max(keep, 0)) return;
+        NativeMemory.Free(_scratch);
+        _scratch = null;
+        _capacity = 0;
+    }
+
+    /// <summary>Let go of the memory kept.</summary>
+    public void Dispose() => Shrink(0);
+
+    private static (int, int, ImageKind, int) Plan(ReadOnlySpan<byte> bytes, DecodeOptions? options, out Native.Plan plan)
+    {
+        options ??= new DecodeOptions();
+        Native.DecodeOptions o = new() { MaxPixels = options.MaxPixels, VerifyChecksums = options.VerifyChecksums ? 1 : 0 };
+        fixed (byte* p = bytes)
+        fixed (Native.Plan* planned = &plan)
+        {
+            int status = Native.PlanDecode(p, (nuint)bytes.Length, &o, planned);
+            if (status != 0) throw new ImageException((ImageStatus)status);
+        }
+        if (plan.PixelsSize > (ulong)Array.MaxLength) throw new ImageException(ImageStatus.ImageTooLarge);
+        return ((int)plan.Width, (int)plan.Height, (ImageKind)plan.Kind, (int)plan.PixelsSize);
+    }
+
+    private void Run(ReadOnlySpan<byte> bytes, ref Native.Plan plan, Span<byte> pixels)
+    {
+        nuint needed = checked((nuint)plan.ScratchSize);
+        if (needed > _capacity)
+        {
+            NativeMemory.Free(_scratch);
+            _scratch = null;
+            _capacity = 0;
+            _scratch = NativeMemory.Alloc(needed);
+            _capacity = needed;
+        }
+        int status;
+        fixed (byte* p = bytes)
+        fixed (byte* px = pixels)
+        fixed (Native.Plan* planned = &plan)
+            status = Native.Decode(p, (nuint)bytes.Length, planned, px, needed == 0 ? null : _scratch);
+        if (status != 0) throw new ImageException((ImageStatus)status);
+    }
+}
