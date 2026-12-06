@@ -60,7 +60,7 @@ pub const EncodeError = error{
 } || Io.Writer.Error;
 
 /// Encode `image` as a JPEG into `w`. The work is the C core's: see
-/// `native/jpeg_write.inc`.
+/// `Code/Foundation/Image/Implementation/jpeg_write.inc`.
 pub fn encode(w: *Io.Writer, image: Image, options: EncodeOptions) EncodeError!void {
     const source = native.sourceOf(image);
     const o: native.JpegOptions = .{ .quality = options.quality, .chroma = switch (options.chroma) {

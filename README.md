@@ -1,7 +1,7 @@
 # Fluxion Image
 
-Pixels, and the files they travel in. A C core, with APIs for Zig 0.17 and
-C# (.NET 10).
+Pixels, and the files they travel in. A C core, with APIs for Zig 0.17, C#
+(.NET 10) and C3.
 
 | Module | What it is |
 | --- | --- |
@@ -166,11 +166,24 @@ const image = @import("fluxion_image");
 
 It has no dependencies. The C core is compiled with the module, by Zig.
 
-## From C, and from C#
+## From C, from C#, and from C3
 
-Everything is done by the C core: `include/fluxion_image.h` and
-`native/fluxion_image.c`, C11, one translation unit. It allocates nothing -
-reading is planned first, and the caller hands over the pixels and the
+Everything that is not Zig sits where the engine keeps its foundation
+modules:
+
+| Path | What it is |
+| --- | --- |
+| `Code/Foundation/Image/fluxion_image.h` | The C API, installed as `fluxion_image.h`. |
+| `Code/Foundation/Image/Implementation/` | The C core. |
+| `Code/Foundation/Image/C3/` | The C3 module, `fluxion::foundation::image`. |
+| `Code/Foundation/Image/Managed/` | The C# binding, `Fluxion.Image`. |
+| `UnitTests/FoundationTest/Image/` | The C, C3 and C# tests. |
+
+The Zig API in `src/` is a layer over the same core.
+
+Everything is done by the C core: `fluxion_image.h` and
+`Implementation/fluxion_image.c`, C11, one translation unit. It allocates
+nothing - reading is planned first, and the caller hands over the pixels and the
 scratch the plan asks for - and keeps no state between calls, so any thread
 may call it.
 
@@ -191,7 +204,7 @@ fx_image_jpeg_encode(&source, &jpeg, &writer);
 
 `zig build native` builds it as a shared library (`fluxion_image.dll`,
 `libfluxion_image.so`, `.dylib`) and a static one, with the header. The C#
-binding in `managed/Fluxion.Image` loads the shared one:
+binding in `Code/Foundation/Image/Managed/Fluxion.Image` loads the shared one:
 
 ```csharp
 using Fluxion.Image;
@@ -211,6 +224,23 @@ does, and `DecodeInto` reads into a buffer of the caller's.
 From C the same holds: a scratch kept, grown when a plan's `scratch_size` is
 bigger than it, and handed to every `fx_image_decode` costs nothing after the
 first.
+
+The C3 module is `Code/Foundation/Image/C3/fluxion_image.c3`, `module
+fluxion::foundation::image`, linked
+against the static library; a status comes back as a fault:
+
+```c3
+image::Picture atlas = image::load(bytes, mem)!;      // RGBA, top row first
+defer free(atlas.pixels);
+
+image::Source frame = image::source(pixels, 960, 540, origin: BOTTOM_LEFT);
+char[] png = image::encode_png(&frame, &&(image::PngOptions){ .keep_alpha = 1 }, mem)!;
+```
+
+`plan`, `decode` and `decode_float` take the caller's pixels and scratch as
+slices, and `png_encode` and `jpeg_encode` any `image::Writer`. On Windows
+c3c links with the MSVC toolchain: build the static library for it
+(`-Dtarget=x86_64-windows-msvc`).
 
 ## How fast
 
@@ -301,8 +331,10 @@ ending against a page that may not be touched. None of those decodes read or
 wrote out of bounds.
 
 `zig build test-native` runs the C API from C - planning, decoding, both
-writers into a buffer and into a writer that refuses - and `zig build
-test-managed` runs the C# binding's tests against the shared library.
+writers into a buffer and into a writer that refuses - `zig build
+test-managed` runs the C# binding's tests against the shared library, and
+`zig build test-c3` the C3 module's against the static one, the JPEGs in
+`src/testdata` among them.
 
 ## Build
 
@@ -310,6 +342,7 @@ test-managed` runs the C# binding's tests against the shared library.
 zig build test          # run the test suite
 zig build test-native   # the C API, from C
 zig build test-managed  # the C# binding, against the shared library (needs the .NET 10 SDK)
+zig build test-c3       # the C3 module, against the static library (-Dc3c=<path> if c3c is not on PATH)
 zig build native        # the shared and static libraries, and the header
 zig build bench -Doptimize=ReleaseFast
 zig build example       # write zig-out/gradient.png, and read it back

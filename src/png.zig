@@ -15,7 +15,7 @@
 //! defer texture.deinit(gpa);
 //! ```
 //!
-//! **The work is the C core's** (`native/fluxion_image.c`, with
+//! **The work is the C core's** (`Code/Foundation/Image/Implementation/fluxion_image.c`, with
 //! `inflate.inc`, `deflate.inc` and `png_write.inc`); this file is the Zig
 //! API over it, and the allocator is only ever asked for the pixels and the
 //! scratch the core says it needs.
@@ -124,7 +124,7 @@ pub const Error = error{
 } || std.mem.Allocator.Error || Io.Writer.Error;
 
 /// Encode `image` as a PNG into `w`. The work is the C core's (see
-/// `native/png_write.inc`); `gpa` gives it its scratch.
+/// `Code/Foundation/Image/Implementation/png_write.inc`); `gpa` gives it its scratch.
 pub fn encode(gpa: std.mem.Allocator, w: *Io.Writer, image: Image, options: Options) Error!void {
     const source = native.sourceOf(image);
     const o: native.PngOptions = .{ .keep_alpha = @intFromBool(options.keep_alpha), .level = options.level };
@@ -264,7 +264,7 @@ pub fn decodeWith(
     options: DecodeOptions,
 ) DecodeError!Decoded {
     // The C core reads it: first what it will take, then into memory from
-    // here. See `native/fluxion_image.c`.
+    // here. See `Code/Foundation/Image/Implementation/fluxion_image.c`.
     const o: native.DecodeOptions = .{
         .max_pixels = options.max_pixels,
         .verify_checksums = @intFromBool(options.verify_checksums),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
-//! The C core's API, as `include/fluxion_image.h` declares it. The Zig API in
+//! The C core's API, as `Code/Foundation/Image/fluxion_image.h` declares it. The Zig API in
 //! `root.zig`, `png.zig` and `jpeg.zig` is over this.
 
 pub const Status = enum(c_int) {

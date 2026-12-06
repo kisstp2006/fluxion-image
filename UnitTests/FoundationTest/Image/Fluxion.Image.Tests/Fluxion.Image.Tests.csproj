@@ -7,6 +7,6 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="../Fluxion.Image/Fluxion.Image.csproj" />
+    <ProjectReference Include="../../../../Code/Foundation/Image/Managed/Fluxion.Image/Fluxion.Image.csproj" />
   </ItemGroup>
 </Project>

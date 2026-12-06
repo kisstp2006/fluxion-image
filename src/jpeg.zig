@@ -95,7 +95,7 @@ pub fn decode(gpa: Allocator, bytes: []const u8) DecodeError!Decoded {
 
 pub fn decodeWith(gpa: Allocator, bytes: []const u8, options: DecodeOptions) DecodeError!Decoded {
     // The C core reads it: first what it will take, then into memory from
-    // here. See `native/jpeg.inc`.
+    // here. See `Code/Foundation/Image/Implementation/jpeg.inc`.
     const o: native.DecodeOptions = .{
         .max_pixels = options.max_pixels,
         .verify_checksums = @intFromBool(options.verify_checksums),

@@ -5,7 +5,7 @@
 /* Fluxion Image - PNGs and JPEGs, read into RGBA and written from it; TGAs,
  * BMPs, QOIs and Radiance HDRs, read.
  *
- * C11, one translation unit (native/fluxion_image.c), nothing from the C
+ * C11, one translation unit (Implementation/fluxion_image.c), nothing from the C
  * library but memcpy and memset. The library allocates nothing: the caller
  * hands it what it works in. Reading one is two calls:
  *
@@ -33,7 +33,7 @@
 # else
 #  define FX_IMAGE_API __declspec(dllimport)
 # endif
-#elif defined(__GNUC__)
+#elif defined(FX_IMAGE_SHARED) && defined(FX_IMAGE_BUILD) && defined(__GNUC__)
 # define FX_IMAGE_API __attribute__((visibility("default")))
 #else
 # define FX_IMAGE_API

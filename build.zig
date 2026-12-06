@@ -2,6 +2,11 @@
 
 const std = @import("std");
 
+/// The C core, its C3 module and its C# binding, where the engine keeps its
+/// foundation modules; their tests beside the engine's.
+const module_dir = "Code/Foundation/Image";
+const tests_dir = "UnitTests/FoundationTest/Image";
+
 const c_flags = [_][]const u8{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-contract=off" };
 /// After Zig's own flags, so they win: the C core as a release build compiles
 /// it. A Debug build of the program around it is for stepping through that
@@ -28,8 +33,8 @@ pub fn build(b: *std.Build) void {
         .link_libc = target.result.os.tag != .freestanding,
     });
     // The C core: everything the Zig API reads and writes with.
-    mod.addIncludePath(b.path("include"));
-    mod.addCSourceFile(.{ .file = b.path("native/fluxion_image.c"), .flags = core_flags });
+    mod.addIncludePath(b.path(module_dir));
+    mod.addCSourceFile(.{ .file = b.path(module_dir ++ "/Implementation/fluxion_image.c"), .flags = core_flags });
 
     // zig build test
     const tests = b.addTest(.{
@@ -69,8 +74,8 @@ pub fn build(b: *std.Build) void {
         .optimize = bench_optimize,
         .link_libc = target.result.os.tag != .freestanding,
     });
-    bench_lib.addIncludePath(b.path("include"));
-    bench_lib.addCSourceFile(.{ .file = b.path("native/fluxion_image.c"), .flags = &c_flags });
+    bench_lib.addIncludePath(b.path(module_dir));
+    bench_lib.addCSourceFile(.{ .file = b.path(module_dir ++ "/Implementation/fluxion_image.c"), .flags = &c_flags });
     const bench_mod = b.createModule(.{
         .root_source_file = b.path("bench/bench.zig"),
         .target = target,
@@ -87,9 +92,9 @@ pub fn build(b: *std.Build) void {
     // zig build native: the C core alone, as a shared library (what C# and
     // any other language loads) and a static one, with its header. C only;
     // Zig is the compiler driver here and nothing of it is linked in.
-    const static = b.addLibrary(.{ .name = "fluxion_image_static", .linkage = .static, .root_module = cModule(b, target, optimize, cFlags(b, optimize, c_debug, &.{})) });
-    const shared = b.addLibrary(.{ .name = "fluxion_image", .linkage = .dynamic, .root_module = cModule(b, target, optimize, cFlags(b, optimize, c_debug, &.{ "-DFX_IMAGE_SHARED", "-DFX_IMAGE_BUILD" })) });
-    shared.installHeader(b.path("include/fluxion_image.h"), "fluxion_image.h");
+    const static = b.addLibrary(.{ .name = "fluxion_image_static", .linkage = .static, .root_module = cModule(b, target, optimize, cFlags(b, optimize, c_debug, &.{"-ffreestanding"}), false) });
+    const shared = b.addLibrary(.{ .name = "fluxion_image", .linkage = .dynamic, .root_module = cModule(b, target, optimize, cFlags(b, optimize, c_debug, &.{ "-DFX_IMAGE_SHARED", "-DFX_IMAGE_BUILD" }), true) });
+    shared.installHeader(b.path(module_dir ++ "/fluxion_image.h"), "fluxion_image.h");
     const install_shared = b.addInstallArtifact(shared, .{});
     const install_static = b.addInstallArtifact(static, .{});
     const native_step = b.step("native", "Build the C core as a shared and a static library");
@@ -98,8 +103,8 @@ pub fn build(b: *std.Build) void {
 
     // zig build test-native: the C API from C, against the static library.
     const c_test_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = true });
-    c_test_mod.addIncludePath(b.path("include"));
-    c_test_mod.addCSourceFile(.{ .file = b.path("tests/native_c.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
+    c_test_mod.addIncludePath(b.path(module_dir));
+    c_test_mod.addCSourceFile(.{ .file = b.path(tests_dir ++ "/native_c.c"), .flags = &.{ "-std=c11", "-Wall", "-Wextra", "-Werror" } });
     c_test_mod.linkLibrary(static);
     const c_tests = b.addExecutable(.{ .name = "fluxion-image-c-tests", .root_module = c_test_mod });
     const native_tests = b.step("test-native", "Run the C API tests");
@@ -109,11 +114,37 @@ pub fn build(b: *std.Build) void {
     // run against it (.NET 10).
     const dotnet = b.option([]const u8, "dotnet", "Path to the .NET SDK executable") orelse "dotnet";
     const managed = b.addSystemCommand(&.{ dotnet, "run", "--project" });
-    managed.addFileArg(b.path("managed/Fluxion.Image.Tests/Fluxion.Image.Tests.csproj"));
+    managed.addFileArg(b.path(tests_dir ++ "/Fluxion.Image.Tests/Fluxion.Image.Tests.csproj"));
     managed.addArgs(&.{ "--configuration", "Release" });
     managed.addDirectoryArg2(.{ .relative = .{ .base = if (target.result.os.tag == .windows) .install_bin else .install_lib } }, .{ .prefix = "--property:FluxionImageNativeDir=" });
     managed.step.dependOn(&install_shared.step);
     b.step("test-managed", "Build the shared library and run the C# tests against it").dependOn(&managed.step);
+
+    // zig build test-c3: the C3 module's tests, linked against the static
+    // library. c3c is looked for on PATH unless -Dc3c says where.
+    const c3c = b.option([]const u8, "c3c", "Path to the C3 compiler (c3c)") orelse "c3c";
+    const c3 = b.addSystemCommand(&.{ c3c, "compile-test", "--test-quiet" });
+    c3.addFileArg2(b.path(module_dir ++ "/C3/fluxion_image.c3"), .{ .make_absolute = true });
+    c3.addFileArg2(b.path(tests_dir ++ "/image_test.c3"), .{ .make_absolute = true });
+    // c3c links with the MSVC toolchain on Windows, whose stack probe is
+    // __chkstk, not MinGW's ___chkstk_ms: there the library is built for it.
+    const c3_static = if (target.result.os.tag == .windows and target.result.abi != .msvc) msvc: {
+        var query = target.query;
+        query.abi = .msvc;
+        break :msvc b.addLibrary(.{ .name = "fluxion_image_static", .linkage = .static, .root_module = cModule(b, b.resolveTargetQuery(query), optimize, cFlags(b, optimize, c_debug, &.{"-ffreestanding"}), false) });
+    } else static;
+    c3.addArg("-l");
+    c3.addFileArg2(c3_static.getEmittedBin(), .{ .make_absolute = true });
+    c3.addArg("--obj-out");
+    _ = c3.addOutputDirectoryArg2("c3-obj", .{ .make_absolute = true });
+    c3.addArg("-o");
+    _ = c3.addOutputFileArg2("fluxion-image-c3-tests", .{ .make_absolute = true });
+    // c3c leaves a build/ directory wherever it runs; somewhere that is not
+    // the source tree.
+    const c3_scratch = b.addWriteFiles();
+    _ = c3_scratch.add("README", "c3c working directory");
+    c3.setCwd(c3_scratch.getDirectory());
+    b.step("test-c3", "Build the static library and run the C3 module's tests against it").dependOn(&c3.step);
 
     // zig build docs -> zig-out/docs
     const docs_lib = b.addLibrary(.{
@@ -135,12 +166,18 @@ fn cFlags(b: *std.Build, optimize: std.lang.Optimize, c_debug: bool, extra: []co
     return std.mem.concat(b.allocator, []const u8, &.{ &c_flags, optimised, extra }) catch @panic("out of memory");
 }
 
-/// The C core on its own: for a shared library, its API exported.
-fn cModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, flags: []const []const u8) *std.Build.Module {
-    const m = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = target.result.os.tag != .freestanding, .pic = true });
-    m.addIncludePath(b.path("include"));
+/// The C core on its own: for a shared library, its API exported. The
+/// static one is built without a C library: it takes nothing from one but
+/// memcpy and memset, which the program it is linked into supplies, and a
+/// consumer's C library settings (the Android NDK's libc file) do not reach
+/// a dependency's own library, so with none to find there is none to miss.
+/// It is compiled freestanding (-ffreestanding), so the SIMD headers do not
+/// ask for stdlib.h for _mm_malloc, which it does not use.
+fn cModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.lang.Optimize, flags: []const []const u8, shared: bool) *std.Build.Module {
+    const m = b.createModule(.{ .target = target, .optimize = optimize, .link_libc = shared and target.result.os.tag != .freestanding, .pic = true });
+    m.addIncludePath(b.path(module_dir));
     m.addCSourceFile(.{
-        .file = b.path("native/fluxion_image.c"),
+        .file = b.path(module_dir ++ "/Implementation/fluxion_image.c"),
         .flags = flags,
     });
     return m;
