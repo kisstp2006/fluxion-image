@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* The simpler formats, read: TGA, BMP, QOI and Radiance HDR.
  *
  * Each has a header that says everything the picture's size depends on, so

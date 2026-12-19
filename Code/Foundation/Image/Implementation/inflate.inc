@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* zlib-wrapped DEFLATE (RFC 1950, 1951), decompressed into a buffer whose
  * size is known in advance: a PNG's rows say exactly how many bytes the
  * stream must make, so more or fewer is a corrupt file.

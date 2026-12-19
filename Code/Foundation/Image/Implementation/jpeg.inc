@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* JPEG, read: Huffman coding, baseline, extended and progressive, eight bits
  * a sample, any sampling, restart markers, Adobe's CMYK and YCCK, Exif's
  * orientation. Arithmetic coding, lossless, hierarchical and twelve-bit

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: CC0-1.0
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Reading and writing PNGs and JPEGs, timed, on pictures made here and the
 //! ones in `Data/UnitTests/Image`.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 <*
  Fluxion Image for C3: PNGs and JPEGs read into RGBA and written from it;
  TGAs, BMPs, QOIs and Radiance HDRs read. Through its C core

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The C core's API, as `Code/Foundation/Image/fluxion_image.h` declares it. The Zig API in
 //! `root.zig`, `png.zig` and `jpeg.zig` is over this.

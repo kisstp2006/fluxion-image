@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* zlib-wrapped DEFLATE (RFC 1950, 1951), written: what a PNG's IDAT holds.
  *
  * Matches are found through hash chains over four-byte sequences in a 32 KiB

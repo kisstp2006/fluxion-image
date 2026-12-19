@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! Writing a JPEG: baseline, eight bits a sample, in colour - the kind every
 //! program reads. Taken from the same `Image` a PNG is written from, so a

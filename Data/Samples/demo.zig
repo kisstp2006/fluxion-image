@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: BSD-2-Clause
+// SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! A picture made of arithmetic, written out twice: once the way a file holds
 //! it, once the way OpenGL reads a frame back, so that the two files come out

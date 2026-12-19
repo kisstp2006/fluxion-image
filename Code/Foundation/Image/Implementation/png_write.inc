@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* PNG, written: eight bits a channel, RGB or RGBA, not interlaced.
  *
  * A row mostly of runs is left unfiltered; any other gets whichever of the

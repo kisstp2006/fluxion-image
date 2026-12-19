@@ -286,12 +286,9 @@ a build with `-DFX_IMAGE_NO_SIMD` gives the same output.
 
 ## Where it sits
 
-This is a library on the third tier of the Fluxion licence ladder:
-`BSD-2-Clause`. That tier asks one thing a
-binary built from it did not before - the copyright notice reproduced in the
-documentation or about-box of what you ship. The examples of `fluxion-gl` and
-`fluxion-d3d` use it to save a frame; the libraries themselves do not, and a
-program that depends on either never fetches this.
+`MIT OR Apache-2.0`, at your option, as every Fluxion library is. The examples
+of `fluxion-gl` and `fluxion-d3d` use it to save a frame; the libraries
+themselves do not, and a program that depends on either never fetches this.
 
 ## The tests read files this library did not write
 
@@ -358,4 +355,4 @@ UBSan, for stepping through it.
 
 ## Licence
 
-`BSD-2-Clause`. See [LICENSE](LICENSE).
+`MIT OR Apache-2.0`, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).

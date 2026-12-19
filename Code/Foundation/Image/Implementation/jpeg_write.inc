@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: BSD-2-Clause */
+/* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* JPEG, written: baseline, three components, the standard's tables scaled
  * for a quality as libjpeg scales them, 4:2:0 or 4:4:4.
  *
