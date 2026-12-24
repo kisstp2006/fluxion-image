@@ -16,7 +16,7 @@ const c_flags = [_][]const u8{ "-std=c11", "-Wall", "-Wextra", "-Werror", "-ffp-
 const c_optimised = [_][]const u8{ "-O2", "-fno-sanitize=undefined", "-fno-stack-protector", "-Wno-unused-command-line-argument" };
 
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
+    const target = b.standardTargetOptions(.{ .default_target = oldestProcessor(b) });
     const optimize = b.standardOptimizeOption(.{});
     // The C core is optimised even in a Debug build, unless asked not to.
     const c_debug = b.option(bool, "c-debug", "Build the C core as the Zig is, -O0 and UBSan in Debug, rather than optimised") orelse false;
@@ -200,4 +200,13 @@ fn useFoundation(b: *std.Build, m: anytype) void {
     const foundation = b.dependency("fluxion_foundation", .{});
     m.addIncludePath(foundation.path("Code/Foundation/Basics"));
     m.addIncludePath(foundation.path("Code/Foundation/Testing"));
+}
+
+/// The oldest processor the library runs on, stated so that it does not depend
+/// on the building computer's own: x86-64-v3 (AVX2 and FMA), as the games
+/// compiled ahead of time are for. `-Dcpu` names another. A computer of another
+/// kind builds for itself.
+fn oldestProcessor(b: *std.Build) std.Target.Query {
+    if (b.graph.host.result.cpu.arch != .x86_64) return .{};
+    return .{ .cpu_model = .{ .explicit = &std.Target.x86.cpu.x86_64_v3 } };
 }

@@ -348,6 +348,10 @@ zig build example       # write zig-out/gradient.png, and read it back
 zig build docs          # generate API docs into zig-out/docs
 ```
 
+On an x86-64 computer it is built for processors with AVX2 and FMA (x86-64-v3),
+whichever computer that is. `-Dcpu=` names another, `-Dcpu=native` its own; with
+`-Dtarget=` alone it is the plainest of that kind.
+
 The C core is compiled optimised even in a Debug build - unoptimised it reads
 a picture eight to eighteen times slower, which a program being debugged should
 not have to wait for. `-Dc-debug=true` compiles it as the Zig is, at -O0 with
