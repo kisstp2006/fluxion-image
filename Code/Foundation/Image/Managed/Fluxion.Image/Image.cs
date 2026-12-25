@@ -157,6 +157,21 @@ public sealed class DecodedImage
     /// <summary>Width * Height * 4 bytes.</summary>
     public byte[] Pixels { get; }
 
+    /// <summary>
+    /// A picture that something else than this library read, or made:
+    /// width * height * 4 bytes, and of no kind read here.
+    /// </summary>
+    public DecodedImage(int width, int height, byte[] pixels) : this(width, height, ImageKind.None, pixels)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+        ArgumentNullException.ThrowIfNull(pixels);
+        if (pixels.Length != (long)width * height * BytesPerPixel)
+            throw new ArgumentException($"{width} by {height} pixels of RGBA are not {pixels.Length} bytes", nameof(pixels));
+    }
+
+    private const int BytesPerPixel = 4;
+
     internal DecodedImage(int width, int height, ImageKind kind, byte[] pixels)
     {
         Width = width;

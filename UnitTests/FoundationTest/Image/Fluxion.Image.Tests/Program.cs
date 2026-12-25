@@ -50,6 +50,18 @@ static byte[] Picture(int w, int h)
     True(back.Width == 97 && back.Height == 61 && back.Kind == ImageKind.Png, "PNG header");
     True(back.Pixels.AsSpan().SequenceEqual(pixels), "PNG pixels");
 
+    // One that a program made itself says what it holds.
+    var made = new DecodedImage(97, 61, pixels);
+    True(made.Width == 97 && made.Height == 61 && made.Kind == ImageKind.None && made.Pixels == pixels, "a picture of the program's own");
+    try
+    {
+        _ = new DecodedImage(97, 60, pixels);
+        True(false, "a picture of its own holds as many pixels as it says");
+    }
+    catch (ArgumentException)
+    {
+    }
+
     // Without the alpha it comes back opaque.
     var opaque = Img.Decode(Img.EncodePng(pixels, 97, 61));
     bool allOpaque = true;
