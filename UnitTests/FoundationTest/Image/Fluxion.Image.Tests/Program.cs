@@ -62,6 +62,18 @@ static byte[] Picture(int w, int h)
     {
     }
 
+    // And light of its own.
+    var light = new DecodedFloatImage(2, 1, [1, 2, 300, 1, 0, 0, 0, 1]);
+    True(light.Width == 2 && light.Height == 1 && light.Kind == ImageKind.None && light.Pixels[2] == 300, "light of the program's own");
+    try
+    {
+        _ = new DecodedFloatImage(2, 2, light.Pixels);
+        True(false, "light of its own holds as many floats as it says");
+    }
+    catch (ArgumentException)
+    {
+    }
+
     // Without the alpha it comes back opaque.
     var opaque = Img.Decode(Img.EncodePng(pixels, 97, 61));
     bool allOpaque = true;

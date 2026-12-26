@@ -199,6 +199,21 @@ public sealed class DecodedFloatImage
     /// </summary>
     public float[] Pixels { get; }
 
+    /// <summary>
+    /// Light that something else than this library read, or made: width *
+    /// height * 4 floats, linear, and of no kind read here.
+    /// </summary>
+    public DecodedFloatImage(int width, int height, float[] pixels) : this(width, height, ImageKind.None, pixels)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+        ArgumentNullException.ThrowIfNull(pixels);
+        if (pixels.Length != (long)width * height * FloatsPerPixel)
+            throw new ArgumentException($"{width} by {height} pixels of RGBA are not {pixels.Length} floats", nameof(pixels));
+    }
+
+    private const int FloatsPerPixel = 4;
+
     internal DecodedFloatImage(int width, int height, ImageKind kind, float[] pixels)
     {
         Width = width;
